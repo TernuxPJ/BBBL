@@ -1,0 +1,11 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.log
+.idea/
+.vscode/
+windows/flutter/ephemeral/
+cloudflare-relay/node_modules/
+cloudflare-relay/.wrangler/

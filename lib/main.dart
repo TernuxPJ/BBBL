@@ -1,0 +1,29 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
+import 'app.dart';
+import 'core/app_controller.dart';
+import 'core/theme/bbbl_theme.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    await windowManager.ensureInitialized();
+    const windowOptions = WindowOptions(
+      size: Size(1160, 740),
+      minimumSize: Size(880, 600),
+      center: true,
+      backgroundColor: BbblColors.bg,
+      title: 'BBBL',
+    );
+    await windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  }
+
+  final controller = AppController();
+  runApp(BbblApp(controller: controller));
+  await controller.initialize();
+}

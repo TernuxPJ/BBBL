@@ -1,0 +1,184 @@
+name: BBBL Windows Release CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semantic version bump (patch, minor, major)"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bbbl-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build BBBL (Windows x64 Inno Setup) & Auto-Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next semantic version tag
+        id: version
+        shell: pwsh
+        run: |
+          $latest = (git tag --list 'v*' --sort=-v:refname | Select-Object -First 1)
+          if ([string]::IsNullOrWhiteSpace($latest)) {
+            $next = "v1.0.0"
+          } else {
+            $clean = $latest.TrimStart('v')
+            $parts = $clean.Split('.')
+            $major = [int]$parts[0]
+            $minor = [int]$parts[1]
+            $patch = [int]$parts[2]
+            $bump = "${{ github.event.inputs.bump }}"
+            if ($bump -eq "major") {
+              $major++; $minor = 0; $patch = 0
+            } elseif ($bump -eq "minor") {
+              $minor++; $patch = 0
+            } else {
+              $patch++
+            }
+            $next = "v$major.$minor.$patch"
+          }
+          "tag=$next" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "bare=$($next.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Next release tag: $next"
+
+      - name: Ensure unzip is available on Windows runner
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+          $unzipCmd = (Get-Command unzip -ErrorAction SilentlyContinue).Source
+          if ($unzipCmd) {
+            $dir = Split-Path -Parent $unzipCmd
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            Write-Host "Found unzip at: $unzipCmd"
+          } else {
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Cloudflare Relay syntax (Node ESM check)
+        shell: pwsh
+        run: |
+          Get-Content -Raw cloudflare-relay/src/worker.js | node --input-type=module --check
+          Get-Content -Raw cloudflare-relay/src/room_do.js | node --input-type=module --check
+
+      - name: Fetch Flutter dependencies
+        shell: pwsh
+        run: flutter pub get
+
+      - name: Static analysis (flutter analyze)
+        shell: pwsh
+        run: flutter analyze --no-fatal-infos
+
+      - name: Sync Flutter-managed Windows CMake templates (preserve BBBL runner)
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --project-name=bbbl _tmp_win
+          Copy-Item -Force _tmp_win/windows/flutter/CMakeLists.txt windows/flutter/CMakeLists.txt
+          (Get-Content -Raw _tmp_win/windows/CMakeLists.txt) -replace 'set\(BINARY_NAME "bbbl"\)', 'set(BINARY_NAME "BBBL")' | Set-Content -Encoding utf8 windows/CMakeLists.txt
+          Remove-Item -Recurse -Force _tmp_win
+
+      - name: Build Windows Release executable (BBBL.exe)
+        shell: pwsh
+        run: flutter build windows --release --build-name=${{ steps.version.outputs.bare }}
+
+      - name: Build Inno Setup Installer (.exe) & SHA-256 checksum
+        id: package
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $bare = "${{ steps.version.outputs.bare }}"
+          $releaseDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path "$releaseDir/BBBL.exe")) {
+            throw "Expected BBBL.exe not found in $releaseDir"
+          }
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe (Inno Setup Compiler) not found."
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $iscc "/DMyAppVersion=$bare" "/DMyAppTag=$tag" "windows\installer\bbbl_setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
+
+          $exeName = "BBBL-$tag-Setup-x64.exe"
+          $exePath = "dist/$exeName"
+          if (-not (Test-Path $exePath)) {
+            throw "Expected installer $exePath was not generated."
+          }
+
+          $hash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $exeName" | Out-File -FilePath "dist/SHA256SUMS.txt" -Encoding ascii
+          "exe_path=$exePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Push auto-incremented Git tag
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if (-not (git tag --list $tag)) {
+            git tag -a $tag -m "Release $tag"
+            git push origin $tag
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "BBBL ${{ steps.version.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            ## BBBL ${{ steps.version.outputs.tag }} — Windows x64 Installer
+
+            - **100% Pure Flutter (Dart)** desktop client (`BBBL.exe`) packaged with **Inno Setup**
+            - **Cloudflare Durable Objects (SQLite + WebSocket Hibernation)** real-time relay with strict 2-person room enforcement
+            - **Offline-first bundled typography** (`Inter`, `Vazirmatn`, `JetBrainsMono`) & local SVG icon set
+            - **Native Windows Win32 Game Detector** (70+ PC games, launcher exclusions) & **Microphone Finder / EN+FA Speech-to-Text**
+
+            ### SHA-256 Verification
+            ```text
+            ${{ steps.package.outputs.sha256 }}  ${{ steps.package.outputs.exe_name }}
+            ```
+          files: |
+            ${{ steps.package.outputs.exe_path }}
+            dist/SHA256SUMS.txt
