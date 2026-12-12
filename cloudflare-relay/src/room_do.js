@@ -1,0 +1,528 @@
+import { DurableObject } from 'cloudflare:workers';
+
+const MAX_USERS_PER_ROOM = 2;
+const MAX_HISTORY_MESSAGES = 500;
+const SQLITE_FREE_TIER_LIMIT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB Cloudflare Workers Free SQLite quota
+
+export class BbblRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ctx = ctx;
+    this.env = env;
+    this.sql = ctx.storage.sql;
+    this._initSchema();
+  }
+
+  _initSchema() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS peers (
+        user_id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'online',
+        location TEXT NOT NULL DEFAULT 'At Desk',
+        custom_note TEXT NOT NULL DEFAULT '',
+        avatar_data TEXT,
+        return_at TEXT,
+        last_seen TEXT NOT NULL,
+        updated_via_voice INTEGER NOT NULL DEFAULT 0,
+        joined_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        sender_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        image_data TEXT,
+        timestamp TEXT NOT NULL,
+        read_by TEXT NOT NULL DEFAULT '[]'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
+
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        scheduled_for TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  _getStorageStats() {
+    const usedBytes = Number(this.sql.databaseSize || 0);
+    const limitBytes = SQLITE_FREE_TIER_LIMIT_BYTES;
+    const remainingBytes = Math.max(0, limitBytes - usedBytes);
+    const usedPercent = Number(((usedBytes / limitBytes) * 100).toFixed(4));
+
+    const msgRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM messages').one();
+    const photoRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM messages WHERE image_data IS NOT NULL AND image_data != ''").one();
+    const schedRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM schedules').one();
+    const peerRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM peers').one();
+
+    return {
+      used_bytes: usedBytes,
+      limit_bytes: limitBytes,
+      remaining_bytes: remainingBytes,
+      used_percent: usedPercent,
+      message_count: Number(msgRow?.cnt || 0),
+      photo_count: Number(photoRow?.cnt || 0),
+      schedule_count: Number(schedRow?.cnt || 0),
+      peer_count: Number(peerRow?.cnt || 0),
+      max_users: MAX_USERS_PER_ROOM,
+    };
+  }
+
+  _getAllPeers() {
+    const connectedIds = new Set();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment();
+      if (att && att.userId) connectedIds.add(att.userId);
+    }
+    const rows = this.sql.exec('SELECT * FROM peers ORDER BY joined_at ASC').toArray();
+    return rows.map((r) => ({
+      user_id: r.user_id,
+      display_name: r.display_name,
+      status: connectedIds.has(r.user_id) ? r.status : 'offline',
+      location: r.location,
+      custom_note: r.custom_note,
+      avatar_data: r.avatar_data || null,
+      return_at: r.return_at || null,
+      last_seen: r.last_seen,
+      updated_via_voice: Boolean(r.updated_via_voice),
+    }));
+  }
+
+  _getRecentMessages() {
+    const rows = this.sql
+      .exec('SELECT * FROM messages ORDER BY timestamp DESC LIMIT ?', MAX_HISTORY_MESSAGES)
+      .toArray()
+      .reverse();
+    return rows.map((r) => {
+      let readBy = [];
+      try {
+        readBy = JSON.parse(r.read_by || '[]');
+      } catch (_) {
+        readBy = [];
+      }
+      return {
+        id: r.id,
+        sender_id: r.sender_id,
+        sender_name: r.sender_name,
+        body: r.body,
+        image_data: r.image_data || null,
+        timestamp: r.timestamp,
+        read_by: Array.isArray(readBy) ? readBy : [],
+      };
+    });
+  }
+
+  _getAllSchedules() {
+    const rows = this.sql.exec('SELECT * FROM schedules ORDER BY scheduled_for ASC').toArray();
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      note: r.note,
+      scheduled_for: r.scheduled_for,
+      created_by: r.created_by,
+      created_by_name: r.created_by_name,
+      status: r.status,
+      created_at: r.created_at,
+    }));
+  }
+
+  _broadcast(packet, excludeWs = null) {
+    const payload = JSON.stringify(packet);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      try {
+        ws.send(payload);
+      } catch (_) {}
+    }
+  }
+
+  _send(ws, packet) {
+    try {
+      ws.send(JSON.stringify(packet));
+    } catch (_) {}
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const roomCode = (url.searchParams.get('room') || 'BBBL-01').trim().toUpperCase();
+
+    if (url.pathname === '/stats') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          room_code: roomCode,
+          storage_stats: this._getStorageStats(),
+          online_sockets: this.ctx.getWebSockets().length,
+        }),
+        { headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+      );
+    }
+
+    if (url.pathname === '/ws') {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+
+      // WebSocket Hibernation API: zero idle duration billing on Cloudflare Free Tier
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment({
+        userId: null,
+        displayName: 'Friend',
+        roomCode,
+      });
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  }
+
+  async webSocketMessage(ws, raw) {
+    let packet;
+    try {
+      packet = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
+    } catch (_) {
+      return;
+    }
+    if (!packet || typeof packet.type !== 'string') return;
+
+    const meta = ws.deserializeAttachment() || { userId: null, displayName: 'Friend', roomCode: 'BBBL-01' };
+    const nowIso = new Date().toISOString();
+
+    switch (packet.type) {
+      case 'heartbeat': {
+        this._send(ws, { type: 'heartbeat_ack', timestamp: nowIso });
+        break;
+      }
+
+      case 'join': {
+        const roomCode = String(packet.room_code || meta.roomCode || 'BBBL-01').trim().toUpperCase();
+        const userId = String(packet.user_id || '').trim();
+        const displayName = String(packet.display_name || 'Friend').trim() || 'Friend';
+        if (!userId) {
+          this._send(ws, { type: 'error', message: 'Missing user_id in join packet.' });
+          return;
+        }
+
+        const existingRows = this.sql.exec('SELECT * FROM peers WHERE user_id = ?', userId).toArray();
+        const existing = existingRows.length > 0 ? existingRows[0] : null;
+
+        // STRICT 2-PERSON ROOM LIMIT ENFORCEMENT
+        if (!existing) {
+          const countRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM peers').one();
+          const currentCount = Number(countRow?.cnt || 0);
+          if (currentCount >= MAX_USERS_PER_ROOM) {
+            this._send(ws, {
+              type: 'room_full',
+              max_users: MAX_USERS_PER_ROOM,
+              room_code: roomCode,
+              message: 'This room is full. Each room supports a maximum of 2 people.',
+            });
+            try {
+              ws.close(4003, 'Room full (maximum 2 users)');
+            } catch (_) {}
+            return;
+          }
+        }
+
+        const nextMeta = { userId, displayName, roomCode };
+        ws.serializeAttachment(nextMeta);
+
+        if (existing) {
+          const nextAvatar = packet.avatar_data !== undefined ? packet.avatar_data : existing.avatar_data;
+          const nextStatus = existing.status === 'offline' ? 'online' : existing.status;
+          this.sql.exec(
+            `UPDATE peers SET display_name = ?, avatar_data = ?, status = ?, last_seen = ? WHERE user_id = ?`,
+            displayName,
+            nextAvatar || null,
+            nextStatus,
+            nowIso,
+            userId
+          );
+        } else {
+          this.sql.exec(
+            `INSERT INTO peers (user_id, display_name, status, location, custom_note, avatar_data, return_at, last_seen, updated_via_voice, joined_at)
+             VALUES (?, ?, 'online', 'At Desk', '', ?, NULL, ?, 0, ?)`,
+            userId,
+            displayName,
+            packet.avatar_data || null,
+            nowIso,
+            nowIso
+          );
+        }
+
+        const updatedPeer = this._getAllPeers().find((p) => p.user_id === userId);
+        const stats = this._getStorageStats();
+
+        this._send(ws, {
+          type: 'room_snapshot',
+          room_code: roomCode,
+          peers: this._getAllPeers(),
+          messages: this._getRecentMessages(),
+          schedules: this._getAllSchedules(),
+          storage_stats: stats,
+        });
+
+        if (updatedPeer) {
+          this._broadcast({ type: 'presence_changed', presence: updatedPeer, storage_stats: stats }, ws);
+        }
+        break;
+      }
+
+      case 'send_message': {
+        if (!meta.userId) return;
+        const body = String(packet.body || '').trim();
+        const imageData = typeof packet.image_data === 'string' && packet.image_data.length > 0 ? packet.image_data : null;
+        if (!body && !imageData) return;
+
+        const id = crypto.randomUUID();
+        const readBy = [meta.userId];
+
+        this.sql.exec(
+          `INSERT INTO messages (id, sender_id, sender_name, body, image_data, timestamp, read_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          meta.userId,
+          meta.displayName,
+          body,
+          imageData,
+          nowIso,
+          JSON.stringify(readBy)
+        );
+
+        const msg = {
+          id,
+          sender_id: meta.userId,
+          sender_name: meta.displayName,
+          body,
+          image_data: imageData,
+          timestamp: nowIso,
+          read_by: readBy,
+        };
+
+        const stats = this._getStorageStats();
+        this._broadcast({ type: 'message_received', message: msg, storage_stats: stats });
+        break;
+      }
+
+      case 'mark_read': {
+        if (!meta.userId || !Array.isArray(packet.message_ids) || packet.message_ids.length === 0) return;
+        const updatedIds = [];
+        for (const msgId of packet.message_ids) {
+          const rows = this.sql.exec('SELECT read_by FROM messages WHERE id = ?', String(msgId)).toArray();
+          if (rows.length === 0) continue;
+          let list = [];
+          try {
+            list = JSON.parse(rows[0].read_by || '[]');
+          } catch (_) {
+            list = [];
+          }
+          if (!list.includes(meta.userId)) {
+            list.push(meta.userId);
+            this.sql.exec('UPDATE messages SET read_by = ? WHERE id = ?', JSON.stringify(list), String(msgId));
+            updatedIds.push(String(msgId));
+          }
+        }
+        if (updatedIds.length > 0) {
+          this._broadcast({
+            type: 'messages_read',
+            reader_id: meta.userId,
+            message_ids: updatedIds,
+          });
+        }
+        break;
+      }
+
+      case 'typing': {
+        if (!meta.userId) return;
+        this._broadcast(
+          {
+            type: 'peer_typing',
+            user_id: meta.userId,
+            display_name: meta.displayName,
+            is_typing: Boolean(packet.is_typing),
+          },
+          ws
+        );
+        break;
+      }
+
+      case 'update_presence': {
+        if (!meta.userId) return;
+        const existingRows = this.sql.exec('SELECT * FROM peers WHERE user_id = ?', meta.userId).toArray();
+        if (existingRows.length === 0) return;
+        const cur = existingRows[0];
+
+        const status = String(packet.status || cur.status || 'online');
+        const location = String(packet.location ?? cur.location ?? 'At Desk');
+        const customNote = String(packet.custom_note ?? cur.custom_note ?? '');
+        const avatarData = packet.avatar_data !== undefined ? packet.avatar_data : cur.avatar_data;
+        const returnAt = packet.return_at !== undefined ? packet.return_at : cur.return_at;
+        const viaVoice = packet.updated_via_voice ? 1 : 0;
+
+        this.sql.exec(
+          `UPDATE peers
+             SET status = ?, location = ?, custom_note = ?, avatar_data = ?, return_at = ?, last_seen = ?, updated_via_voice = ?
+           WHERE user_id = ?`,
+          status,
+          location,
+          customNote,
+          avatarData || null,
+          returnAt || null,
+          nowIso,
+          viaVoice,
+          meta.userId
+        );
+
+        const presence = this._getAllPeers().find((p) => p.user_id === meta.userId);
+        const stats = this._getStorageStats();
+        if (presence) {
+          this._broadcast({ type: 'presence_changed', presence, storage_stats: stats });
+        }
+        break;
+      }
+
+      case 'create_schedule': {
+        if (!meta.userId) return;
+        const title = String(packet.title || '').trim();
+        if (!title) return;
+        const note = String(packet.note || '').trim();
+        const scheduledFor = String(packet.scheduled_for || nowIso);
+        const id = crypto.randomUUID();
+
+        this.sql.exec(
+          `INSERT INTO schedules (id, title, note, scheduled_for, created_by, created_by_name, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          id,
+          title,
+          note,
+          scheduledFor,
+          meta.userId,
+          meta.displayName,
+          nowIso
+        );
+
+        const schedule = {
+          id,
+          title,
+          note,
+          scheduled_for: scheduledFor,
+          created_by: meta.userId,
+          created_by_name: meta.displayName,
+          status: 'pending',
+          created_at: nowIso,
+        };
+        const stats = this._getStorageStats();
+        this._broadcast({ type: 'schedule_upserted', schedule, storage_stats: stats });
+        break;
+      }
+
+      case 'respond_schedule': {
+        if (!meta.userId || !packet.schedule_id) return;
+        const rows = this.sql.exec('SELECT * FROM schedules WHERE id = ?', String(packet.schedule_id)).toArray();
+        if (rows.length === 0) return;
+        const row = rows[0];
+        const status = String(packet.status || row.status);
+        let scheduledFor = row.scheduled_for;
+
+        if (status === 'snoozed' && Number(packet.snooze_minutes) > 0) {
+          const base = Math.max(Date.now(), Date.parse(row.scheduled_for) || Date.now());
+          scheduledFor = new Date(base + Number(packet.snooze_minutes) * 60 * 1000).toISOString();
+        }
+
+        this.sql.exec(
+          'UPDATE schedules SET status = ?, scheduled_for = ? WHERE id = ?',
+          status,
+          scheduledFor,
+          row.id
+        );
+
+        const schedule = {
+          id: row.id,
+          title: row.title,
+          note: row.note,
+          scheduled_for: scheduledFor,
+          created_by: row.created_by,
+          created_by_name: row.created_by_name,
+          status,
+          created_at: row.created_at,
+        };
+        const stats = this._getStorageStats();
+        this._broadcast({ type: 'schedule_upserted', schedule, storage_stats: stats });
+        break;
+      }
+
+      case 'cancel_schedule': {
+        if (!meta.userId || !packet.schedule_id) return;
+        const id = String(packet.schedule_id);
+        this.sql.exec('DELETE FROM schedules WHERE id = ?', id);
+        const stats = this._getStorageStats();
+        this._broadcast({ type: 'schedule_removed', schedule_id: id, storage_stats: stats });
+        break;
+      }
+
+      case 'nudge': {
+        if (!meta.userId) return;
+        this._broadcast(
+          {
+            type: 'nudge_received',
+            from_user_id: meta.userId,
+            from_name: meta.displayName,
+            reason: String(packet.reason || 'Hey! Are you around?').trim(),
+            timestamp: nowIso,
+          },
+          ws
+        );
+        break;
+      }
+
+      case 'clear_history': {
+        if (!meta.userId) return;
+        this.sql.exec('DELETE FROM messages');
+        try {
+          this.sql.exec('VACUUM');
+        } catch (_) {}
+        const stats = this._getStorageStats();
+        this._broadcast({ type: 'history_cleared', storage_stats: stats });
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  async webSocketClose(ws) {
+    this._handleDisconnect(ws);
+  }
+
+  async webSocketError(ws) {
+    this._handleDisconnect(ws);
+  }
+
+  _handleDisconnect(ws) {
+    const meta = ws.deserializeAttachment();
+    if (!meta || !meta.userId) return;
+
+    // Check if another active socket still belongs to the same user
+    const remainingForUser = this.ctx
+      .getWebSockets()
+      .filter((s) => s !== ws && s.deserializeAttachment()?.userId === meta.userId);
+    if (remainingForUser.length > 0) return;
+
+    const nowIso = new Date().toISOString();
+    this.sql.exec('UPDATE peers SET status = ?, last_seen = ? WHERE user_id = ?', 'offline', nowIso, meta.userId);
+    const peer = this._getAllPeers().find((p) => p.user_id === meta.userId);
+    if (peer) {
+      this._broadcast({ type: 'presence_changed', presence: peer, storage_stats: this._getStorageStats() }, ws);
+    }
+  }
+}

@@ -1,0 +1,515 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import '../core/constants/protocol_constants.dart';
+import '../core/models/chat_message.dart';
+import '../core/models/storage_stats.dart';
+import '../core/models/synced_schedule.dart';
+import '../core/models/user_presence.dart';
+
+enum WsConnectionState {
+  disconnected,
+  connecting,
+  connected,
+  roomFull,
+  error,
+}
+
+class RoomFullEvent {
+  const RoomFullEvent({
+    required this.roomCode,
+    required this.maxUsers,
+    required this.message,
+  });
+
+  final String roomCode;
+  final int maxUsers;
+  final String message;
+}
+
+class NudgeEvent {
+  const NudgeEvent({
+    required this.fromUserId,
+    required this.fromName,
+    required this.reason,
+    required this.timestamp,
+  });
+
+  final String fromUserId;
+  final String fromName;
+  final String reason;
+  final DateTime timestamp;
+}
+
+class TypingEvent {
+  const TypingEvent({
+    required this.userId,
+    required this.displayName,
+    required this.isTyping,
+  });
+
+  final String userId;
+  final String displayName;
+  final bool isTyping;
+}
+
+class RoomSnapshotEvent {
+  const RoomSnapshotEvent({
+    required this.roomCode,
+    required this.peers,
+    required this.messages,
+    required this.schedules,
+    required this.storageStats,
+  });
+
+  final String roomCode;
+  final List<UserPresence> peers;
+  final List<ChatMessage> messages;
+  final List<SyncedSchedule> schedules;
+  final StorageStats storageStats;
+}
+
+/// Real-time WebSocket client for BBBL's Cloudflare Durable Objects relay.
+/// Handles heartbeat keep-alive, exponential backoff auto-reconnect, and hard stop on `room_full` (4003).
+class WsService {
+  WebSocketChannel? _channel;
+  StreamSubscription<dynamic>? _subscription;
+  Timer? _heartbeatTimer;
+  Timer? _reconnectTimer;
+
+  String _relayUrl = '';
+  String _roomCode = BbblConstants.defaultRoomCode;
+  String _userId = '';
+  String _displayName = 'Player';
+  String? _avatarData;
+
+  bool _manualDisconnect = false;
+  bool _blockedByRoomFull = false;
+  int _reconnectAttempts = 0;
+
+  WsConnectionState _state = WsConnectionState.disconnected;
+  WsConnectionState get state => _state;
+
+  final _stateController = StreamController<WsConnectionState>.broadcast();
+  final _snapshotController = StreamController<RoomSnapshotEvent>.broadcast();
+  final _presenceController = StreamController<UserPresence>.broadcast();
+  final _messageController = StreamController<ChatMessage>.broadcast();
+  final _messagesReadController = StreamController<({String readerId, List<String> ids})>.broadcast();
+  final _typingController = StreamController<TypingEvent>.broadcast();
+  final _scheduleUpsertController = StreamController<SyncedSchedule>.broadcast();
+  final _scheduleRemoveController = StreamController<String>.broadcast();
+  final _nudgeController = StreamController<NudgeEvent>.broadcast();
+  final _storageStatsController = StreamController<StorageStats>.broadcast();
+  final _roomFullController = StreamController<RoomFullEvent>.broadcast();
+  final _historyClearedController = StreamController<StorageStats>.broadcast();
+  final _errorController = StreamController<String>.broadcast();
+
+  Stream<WsConnectionState> get stateStream => _stateController.stream;
+  Stream<RoomSnapshotEvent> get snapshotStream => _snapshotController.stream;
+  Stream<UserPresence> get presenceStream => _presenceController.stream;
+  Stream<ChatMessage> get messageStream => _messageController.stream;
+  Stream<({String readerId, List<String> ids})> get messagesReadStream =>
+      _messagesReadController.stream;
+  Stream<TypingEvent> get typingStream => _typingController.stream;
+  Stream<SyncedSchedule> get scheduleUpsertStream => _scheduleUpsertController.stream;
+  Stream<String> get scheduleRemoveStream => _scheduleRemoveController.stream;
+  Stream<NudgeEvent> get nudgeStream => _nudgeController.stream;
+  Stream<StorageStats> get storageStatsStream => _storageStatsController.stream;
+  Stream<RoomFullEvent> get roomFullStream => _roomFullController.stream;
+  Stream<StorageStats> get historyClearedStream => _historyClearedController.stream;
+  Stream<String> get errorStream => _errorController.stream;
+
+  void _setState(WsConnectionState next) {
+    if (_state == next) return;
+    _state = next;
+    _stateController.add(next);
+  }
+
+  /// Normalizes any user-entered relay URL (https://, wss://, with or without /ws)
+  /// into a valid WebSocket URI with `?room=CODE`.
+  static Uri? buildWebSocketUri(String rawUrl, String roomCode) {
+    var trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('https://')) {
+      trimmed = 'wss://${trimmed.substring(8)}';
+    } else if (trimmed.startsWith('http://')) {
+      trimmed = 'ws://${trimmed.substring(7)}';
+    } else if (!trimmed.startsWith('ws://') && !trimmed.startsWith('wss://')) {
+      trimmed = 'wss://$trimmed';
+    }
+
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null || parsed.host.isEmpty) return null;
+
+    var path = parsed.path;
+    if (path.isEmpty || path == '/') {
+      path = '/ws';
+    } else if (!path.endsWith('/ws')) {
+      path = path.endsWith('/') ? '${path}ws' : '$path/ws';
+    }
+
+    final params = Map<String, String>.from(parsed.queryParameters);
+    params['room'] = roomCode.trim().toUpperCase();
+
+    return parsed.replace(path: path, queryParameters: params);
+  }
+
+  Future<void> connect({
+    required String relayUrl,
+    required String roomCode,
+    required String userId,
+    required String displayName,
+    String? avatarData,
+  }) async {
+    _relayUrl = relayUrl.trim();
+    _roomCode = roomCode.trim().toUpperCase();
+    _userId = userId;
+    _displayName = displayName.trim().isEmpty ? 'Player' : displayName.trim();
+    _avatarData = avatarData;
+    _manualDisconnect = false;
+    _blockedByRoomFull = false;
+    _reconnectAttempts = 0;
+
+    await _openSocket();
+  }
+
+  Future<void> disconnect() async {
+    _manualDisconnect = true;
+    _reconnectTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    await _closeChannel();
+    _setState(WsConnectionState.disconnected);
+  }
+
+  Future<void> _closeChannel() async {
+    await _subscription?.cancel();
+    _subscription = null;
+    try {
+      await _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
+  }
+
+  Future<void> _openSocket() async {
+    _reconnectTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    await _closeChannel();
+
+    final uri = buildWebSocketUri(_relayUrl, _roomCode);
+    if (uri == null) {
+      _setState(WsConnectionState.disconnected);
+      return;
+    }
+
+    _setState(WsConnectionState.connecting);
+    try {
+      final channel = WebSocketChannel.connect(uri);
+      _channel = channel;
+      await channel.ready;
+
+      _reconnectAttempts = 0;
+      _setState(WsConnectionState.connected);
+
+      _subscription = channel.stream.listen(
+        _handleRawMessage,
+        onError: (Object err) {
+          _errorController.add('WebSocket error: $err');
+          _handleSocketClosed();
+        },
+        onDone: () {
+          final closeCode = channel.closeCode;
+          if (closeCode == BbblConstants.roomFullCloseCode) {
+            _blockedByRoomFull = true;
+            _setState(WsConnectionState.roomFull);
+            return;
+          }
+          _handleSocketClosed();
+        },
+        cancelOnError: false,
+      );
+
+      // Send join packet immediately upon open
+      sendRaw({
+        'type': BbblConstants.pktJoin,
+        'room_code': _roomCode,
+        'user_id': _userId,
+        'display_name': _displayName,
+        if (_avatarData != null) 'avatar_data': _avatarData,
+      });
+
+      _heartbeatTimer = Timer.periodic(BbblConstants.heartbeatInterval, (_) {
+        sendRaw({'type': BbblConstants.pktHeartbeat});
+      });
+    } catch (e) {
+      _errorController.add('Connection failed: $e');
+      _setState(WsConnectionState.error);
+      _scheduleReconnect();
+    }
+  }
+
+  void _handleSocketClosed() {
+    _heartbeatTimer?.cancel();
+    if (_manualDisconnect || _blockedByRoomFull) return;
+    _setState(WsConnectionState.disconnected);
+    _scheduleReconnect();
+  }
+
+  void _scheduleReconnect() {
+    if (_manualDisconnect || _blockedByRoomFull || _relayUrl.isEmpty) return;
+    _reconnectTimer?.cancel();
+    final delaySecs = (2 << _reconnectAttempts).clamp(2, 30);
+    _reconnectAttempts = (_reconnectAttempts + 1).clamp(0, 6);
+    _reconnectTimer = Timer(Duration(seconds: delaySecs), _openSocket);
+  }
+
+  void _handleRawMessage(dynamic raw) {
+    if (raw is! String) return;
+    Map<String, dynamic> packet;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+      packet = decoded;
+    } catch (_) {
+      return;
+    }
+
+    final type = (packet['type'] ?? '').toString();
+    if (packet['storage_stats'] is Map<String, dynamic>) {
+      _storageStatsController.add(
+        StorageStats.fromJson(packet['storage_stats'] as Map<String, dynamic>),
+      );
+    }
+
+    switch (type) {
+      case BbblConstants.srvRoomFull:
+        _blockedByRoomFull = true;
+        _reconnectTimer?.cancel();
+        _heartbeatTimer?.cancel();
+        _setState(WsConnectionState.roomFull);
+        _roomFullController.add(
+          RoomFullEvent(
+            roomCode: (packet['room_code'] ?? _roomCode).toString(),
+            maxUsers: (packet['max_users'] is num)
+                ? (packet['max_users'] as num).toInt()
+                : BbblConstants.maxUsersPerRoom,
+            message: (packet['message'] ??
+                    'This room is full. Each room supports a maximum of 2 people.')
+                .toString(),
+          ),
+        );
+        break;
+
+      case BbblConstants.srvRoomSnapshot:
+        final peersRaw = (packet['peers'] as List<dynamic>?) ?? const [];
+        final messagesRaw = (packet['messages'] as List<dynamic>?) ?? const [];
+        final schedulesRaw = (packet['schedules'] as List<dynamic>?) ?? const [];
+        final statsRaw = packet['storage_stats'] as Map<String, dynamic>?;
+        _snapshotController.add(
+          RoomSnapshotEvent(
+            roomCode: (packet['room_code'] ?? _roomCode).toString(),
+            peers: peersRaw
+                .whereType<Map<String, dynamic>>()
+                .map(UserPresence.fromJson)
+                .toList(),
+            messages: messagesRaw
+                .whereType<Map<String, dynamic>>()
+                .map(ChatMessage.fromJson)
+                .toList(),
+            schedules: schedulesRaw
+                .whereType<Map<String, dynamic>>()
+                .map(SyncedSchedule.fromJson)
+                .toList(),
+            storageStats:
+                statsRaw != null ? StorageStats.fromJson(statsRaw) : StorageStats.empty,
+          ),
+        );
+        break;
+
+      case BbblConstants.srvPresenceChanged:
+        if (packet['presence'] is Map<String, dynamic>) {
+          _presenceController.add(
+            UserPresence.fromJson(packet['presence'] as Map<String, dynamic>),
+          );
+        }
+        break;
+
+      case BbblConstants.srvMessageReceived:
+        if (packet['message'] is Map<String, dynamic>) {
+          _messageController.add(
+            ChatMessage.fromJson(packet['message'] as Map<String, dynamic>),
+          );
+        }
+        break;
+
+      case BbblConstants.srvMessagesRead:
+        final readerId = (packet['reader_id'] ?? '').toString();
+        final ids = ((packet['message_ids'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        if (readerId.isNotEmpty && ids.isNotEmpty) {
+          _messagesReadController.add((readerId: readerId, ids: ids));
+        }
+        break;
+
+      case BbblConstants.srvPeerTyping:
+        _typingController.add(
+          TypingEvent(
+            userId: (packet['user_id'] ?? '').toString(),
+            displayName: (packet['display_name'] ?? 'Friend').toString(),
+            isTyping: packet['is_typing'] == true,
+          ),
+        );
+        break;
+
+      case BbblConstants.srvScheduleUpserted:
+        if (packet['schedule'] is Map<String, dynamic>) {
+          _scheduleUpsertController.add(
+            SyncedSchedule.fromJson(packet['schedule'] as Map<String, dynamic>),
+          );
+        }
+        break;
+
+      case BbblConstants.srvScheduleRemoved:
+        final id = (packet['schedule_id'] ?? '').toString();
+        if (id.isNotEmpty) _scheduleRemoveController.add(id);
+        break;
+
+      case BbblConstants.srvNudgeReceived:
+        _nudgeController.add(
+          NudgeEvent(
+            fromUserId: (packet['from_user_id'] ?? '').toString(),
+            fromName: (packet['from_name'] ?? 'Friend').toString(),
+            reason: (packet['reason'] ?? 'Hey! Are you around?').toString(),
+            timestamp: DateTime.tryParse((packet['timestamp'] ?? '').toString()) ??
+                DateTime.now().toUtc(),
+          ),
+        );
+        break;
+
+      case BbblConstants.srvHistoryCleared:
+        final statsRaw = packet['storage_stats'] as Map<String, dynamic>?;
+        _historyClearedController.add(
+          statsRaw != null ? StorageStats.fromJson(statsRaw) : StorageStats.empty,
+        );
+        break;
+
+      case BbblConstants.srvError:
+        _errorController.add((packet['message'] ?? 'Relay error').toString());
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  void sendRaw(Map<String, dynamic> payload) {
+    final ch = _channel;
+    if (ch == null || _state != WsConnectionState.connected) return;
+    try {
+      ch.sink.add(jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  void sendMessage({String body = '', String? imageData}) {
+    sendRaw({
+      'type': BbblConstants.pktSendMessage,
+      'body': body,
+      if (imageData != null && imageData.isNotEmpty) 'image_data': imageData,
+    });
+  }
+
+  void markMessagesRead(List<String> messageIds) {
+    if (messageIds.isEmpty) return;
+    sendRaw({
+      'type': BbblConstants.pktMarkRead,
+      'message_ids': messageIds,
+    });
+  }
+
+  void sendTyping(bool isTyping) {
+    sendRaw({
+      'type': BbblConstants.pktTyping,
+      'is_typing': isTyping,
+    });
+  }
+
+  void updatePresence({
+    required PresenceStatus status,
+    required String location,
+    required String customNote,
+    String? avatarData,
+    DateTime? returnAt,
+    bool updatedViaVoice = false,
+  }) {
+    sendRaw({
+      'type': BbblConstants.pktUpdatePresence,
+      'status': status.wire,
+      'location': location,
+      'custom_note': customNote,
+      'return_at': returnAt?.toUtc().toIso8601String(),
+      'updated_via_voice': updatedViaVoice,
+      if (avatarData != null) 'avatar_data': avatarData,
+    });
+  }
+
+  void createSchedule({
+    required String title,
+    required String note,
+    required DateTime scheduledFor,
+  }) {
+    sendRaw({
+      'type': BbblConstants.pktCreateSchedule,
+      'title': title,
+      'note': note,
+      'scheduled_for': scheduledFor.toUtc().toIso8601String(),
+    });
+  }
+
+  void respondSchedule({
+    required String scheduleId,
+    required ScheduleStatus status,
+    int? snoozeMinutes,
+  }) {
+    sendRaw({
+      'type': BbblConstants.pktRespondSchedule,
+      'schedule_id': scheduleId,
+      'status': status.wire,
+      if (snoozeMinutes != null) 'snooze_minutes': snoozeMinutes,
+    });
+  }
+
+  void cancelSchedule(String scheduleId) {
+    sendRaw({
+      'type': BbblConstants.pktCancelSchedule,
+      'schedule_id': scheduleId,
+    });
+  }
+
+  void sendNudge(String reason) {
+    sendRaw({
+      'type': BbblConstants.pktNudge,
+      'reason': reason,
+    });
+  }
+
+  void clearRoomHistory() {
+    sendRaw({'type': BbblConstants.pktClearHistory});
+  }
+
+  Future<void> dispose() async {
+    await disconnect();
+    await _stateController.close();
+    await _snapshotController.close();
+    await _presenceController.close();
+    await _messageController.close();
+    await _messagesReadController.close();
+    await _typingController.close();
+    await _scheduleUpsertController.close();
+    await _scheduleRemoveController.close();
+    await _nudgeController.close();
+    await _storageStatsController.close();
+    await _roomFullController.close();
+    await _historyClearedController.close();
+    await _errorController.close();
+  }
+}
