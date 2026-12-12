@@ -1,0 +1,654 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'constants/protocol_constants.dart';
+import 'models/app_settings.dart';
+import 'models/chat_message.dart';
+import 'models/storage_stats.dart';
+import 'models/synced_schedule.dart';
+import 'models/user_presence.dart';
+import 'utils/voice_status_parser.dart';
+import '../services/audio_stt_service.dart';
+import '../services/cloudflare_deployer.dart';
+import '../services/game_detector_service.dart';
+import '../services/notification_service.dart';
+import '../services/storage_service.dart';
+import '../services/ws_service.dart';
+
+class ToastNotice {
+  ToastNotice({
+    required this.id,
+    required this.title,
+    required this.message,
+    this.isError = false,
+    this.senderName,
+    this.senderAvatar,
+    this.senderStatus,
+    DateTime? timestamp,
+  }) : timestamp = timestamp ?? DateTime.now().toUtc();
+
+  final int id;
+  final String title;
+  final String message;
+  final bool isError;
+  final String? senderName;
+  final String? senderAvatar;
+  final PresenceStatus? senderStatus;
+  final DateTime timestamp;
+}
+
+/// Central ChangeNotifier state coordinator for BBBL.
+class AppController extends ChangeNotifier {
+  AppController({
+    StorageService? storage,
+    WsService? ws,
+    CloudflareDeployer? deployer,
+    GameDetectorService? gameDetector,
+    AudioSttService? audioStt,
+    NotificationService? notifications,
+  })  : _storage = storage ?? StorageService(),
+        _ws = ws ?? WsService(),
+        _deployer = deployer ?? CloudflareDeployer(),
+        _gameDetector = gameDetector ?? GameDetectorService(),
+        _audioStt = audioStt ?? AudioSttService(),
+        _notifications = notifications ?? NotificationService();
+
+  final StorageService _storage;
+  final WsService _ws;
+  final CloudflareDeployer _deployer;
+  final GameDetectorService _gameDetector;
+  final AudioSttService _audioStt;
+  final NotificationService _notifications;
+
+  CloudflareDeployer get deployer => _deployer;
+  AudioSttService get audioStt => _audioStt;
+  GameDetectorService get gameDetector => _gameDetector;
+
+  AppSettings _settings = const AppSettings(
+    userId: '',
+    displayName: 'Player',
+    roomCode: BbblConstants.defaultRoomCode,
+    relayUrl: '',
+  );
+  AppSettings get settings => _settings;
+
+  bool _initialized = false;
+  bool get initialized => _initialized;
+
+  WsConnectionState _connectionState = WsConnectionState.disconnected;
+  WsConnectionState get connectionState => _connectionState;
+
+  RoomFullEvent? _roomFullEvent;
+  RoomFullEvent? get roomFullEvent => _roomFullEvent;
+
+  final List<UserPresence> _peers = <UserPresence>[];
+  List<UserPresence> get peers => List.unmodifiable(_peers);
+
+  final List<ChatMessage> _messages = <ChatMessage>[];
+  List<ChatMessage> get messages => List.unmodifiable(_messages);
+
+  final List<SyncedSchedule> _schedules = <SyncedSchedule>[];
+  List<SyncedSchedule> get schedules => List.unmodifiable(_schedules);
+
+  StorageStats _storageStats = StorageStats.empty;
+  StorageStats get storageStats => _storageStats;
+
+  bool _friendIsTyping = false;
+  bool get friendIsTyping => _friendIsTyping;
+  Timer? _friendTypingResetTimer;
+
+  String? _detectedGame;
+  String? get detectedGame => _detectedGame;
+
+  PresenceStatus _preAutoStatus = PresenceStatus.online;
+  String _preAutoLocation = 'At Desk';
+  String _preAutoNote = '';
+  bool _inAutoGame = false;
+  bool _inAutoIdle = false;
+
+  ToastNotice? _activeToast;
+  ToastNotice? get activeToast => _activeToast;
+  Timer? _toastTimer;
+  int _toastCounter = 0;
+
+  final Set<String> _alertedScheduleIds = <String>{};
+  Timer? _backgroundTickTimer;
+  final List<StreamSubscription<dynamic>> _subs = <StreamSubscription<dynamic>>[];
+
+  UserPresence get selfPresence {
+    for (final p in _peers) {
+      if (p.userId == _settings.userId) return p;
+    }
+    return UserPresence(
+      userId: _settings.userId,
+      displayName: _settings.displayName,
+      status: _connectionState == WsConnectionState.connected
+          ? PresenceStatus.online
+          : PresenceStatus.offline,
+      location: 'At Desk',
+      customNote: '',
+      avatarData: _settings.avatarData,
+      lastSeen: DateTime.now().toUtc(),
+    );
+  }
+
+  UserPresence? get friendPresence {
+    for (final p in _peers) {
+      if (p.userId != _settings.userId) return p;
+    }
+    return null;
+  }
+
+  int get activeScheduleCount => _schedules.where((s) => s.isActive).length;
+
+  Future<void> initialize() async {
+    _settings = await _storage.loadSettings();
+    await _notifications.initialize();
+    await _audioStt.refreshMicrophones();
+    await _gameDetector.initialize();
+
+    _bindStreams();
+
+    if (_settings.autoGameDetect) {
+      _gameDetector.start();
+    }
+
+    _backgroundTickTimer = Timer.periodic(
+      BbblConstants.scheduleCheckInterval,
+      (_) => _onBackgroundTick(),
+    );
+
+    _initialized = true;
+    notifyListeners();
+
+    if (_settings.hasRelayUrl) {
+      await connectRelay();
+    }
+  }
+
+  void _bindStreams() {
+    _subs.add(_ws.stateStream.listen((state) {
+      _connectionState = state;
+      if (state == WsConnectionState.connected) {
+        _roomFullEvent = null;
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.snapshotStream.listen((snap) {
+      _peers
+        ..clear()
+        ..addAll(snap.peers);
+      _messages
+        ..clear()
+        ..addAll(snap.messages);
+      _schedules
+        ..clear()
+        ..addAll(snap.schedules);
+      _storageStats = snap.storageStats;
+      _markUnreadFriendMessages();
+      if (_settings.autoGameDetect) {
+        final running = _gameDetector.scanNow();
+        if (running != null) {
+          _applyAutoGame(running);
+        }
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.presenceStream.listen((presence) {
+      final idx = _peers.indexWhere((p) => p.userId == presence.userId);
+      if (idx >= 0) {
+        _peers[idx] = presence;
+      } else {
+        _peers.add(presence);
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.messageStream.listen((msg) {
+      if (_messages.any((m) => m.id == msg.id)) return;
+      _messages.add(msg);
+      if (_messages.length > BbblConstants.maxHistoryMessages) {
+        _messages.removeRange(0, _messages.length - BbblConstants.maxHistoryMessages);
+      }
+      if (msg.senderId != _settings.userId) {
+        _friendIsTyping = false;
+        _ws.markMessagesRead([msg.id]);
+        final friend = friendPresence;
+        final preview = msg.hasText ? msg.body : 'Sent a photo';
+
+        if (_settings.notificationsEnabled) {
+          showToast(
+            title: msg.senderName,
+            message: preview,
+            senderName: msg.senderName,
+            senderAvatar: friend?.avatarData,
+            senderStatus: friend?.status ?? PresenceStatus.online,
+            timestamp: msg.timestamp,
+          );
+          _notifications.showSystemToast(
+            title: '${msg.senderName} • BBBL',
+            body: preview,
+            playSound: _settings.soundEffectsEnabled,
+            urgent: false,
+          );
+        } else if (_settings.soundEffectsEnabled) {
+          _notifications.playChime(urgent: false);
+        }
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.messagesReadStream.listen((ev) {
+      var changed = false;
+      for (var i = 0; i < _messages.length; i++) {
+        final m = _messages[i];
+        if (ev.ids.contains(m.id) && !m.readBy.contains(ev.readerId)) {
+          _messages[i] = m.copyWith(readBy: [...m.readBy, ev.readerId]);
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+    }));
+
+    _subs.add(_ws.typingStream.listen((ev) {
+      if (ev.userId == _settings.userId) return;
+      _friendIsTyping = ev.isTyping;
+      _friendTypingResetTimer?.cancel();
+      if (ev.isTyping) {
+        _friendTypingResetTimer = Timer(const Duration(seconds: 5), () {
+          _friendIsTyping = false;
+          notifyListeners();
+        });
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.scheduleUpsertStream.listen((schedule) {
+      final idx = _schedules.indexWhere((s) => s.id == schedule.id);
+      if (idx >= 0) {
+        _schedules[idx] = schedule;
+      } else {
+        _schedules.add(schedule);
+      }
+      _schedules.sort((a, b) => a.scheduledFor.compareTo(b.scheduledFor));
+      if (schedule.createdBy != _settings.userId && _settings.notificationsEnabled) {
+        showToast(
+          title: 'Synced Plan • ${schedule.title}',
+          message: '${schedule.createdByName} updated a plan (${schedule.status.label})',
+        );
+        _notifications.showSystemToast(
+          title: 'Synced Plan • ${schedule.title}',
+          body: '${schedule.createdByName} updated a plan (${schedule.status.label})',
+          playSound: _settings.soundEffectsEnabled,
+        );
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.scheduleRemoveStream.listen((id) {
+      _schedules.removeWhere((s) => s.id == id);
+      _alertedScheduleIds.remove(id);
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.nudgeStream.listen((nudge) {
+      final friend = friendPresence;
+      showToast(
+        title: 'Nudge from ${nudge.fromName}',
+        message: nudge.reason,
+        senderName: nudge.fromName,
+        senderAvatar: friend?.avatarData,
+        senderStatus: friend?.status ?? PresenceStatus.online,
+        timestamp: nudge.timestamp,
+      );
+      if (_settings.notificationsEnabled) {
+        _notifications.showSystemToast(
+          title: 'BBBL Nudge • ${nudge.fromName}',
+          body: nudge.reason,
+          playSound: _settings.soundEffectsEnabled,
+          urgent: true,
+        );
+      } else if (_settings.soundEffectsEnabled) {
+        _notifications.playChime(urgent: true);
+      }
+    }));
+
+    _subs.add(_ws.storageStatsStream.listen((stats) {
+      _storageStats = stats;
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.roomFullStream.listen((ev) {
+      _roomFullEvent = ev;
+      _connectionState = WsConnectionState.roomFull;
+      showToast(title: 'Room Full (${ev.roomCode})', message: ev.message, isError: true);
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.historyClearedStream.listen((stats) {
+      _messages.clear();
+      _storageStats = stats;
+      showToast(title: 'History Cleared', message: 'Room messages deleted and SQLite vacuumed.');
+      notifyListeners();
+    }));
+
+    _subs.add(_ws.errorStream.listen((err) {
+      showToast(title: 'Relay Notice', message: err, isError: true);
+    }));
+
+    _subs.add(_gameDetector.gameChangedStream.listen((gameName) {
+      _detectedGame = gameName;
+      if (!_settings.autoGameDetect) {
+        notifyListeners();
+        return;
+      }
+      if (gameName != null) {
+        _applyAutoGame(gameName);
+      } else if (_inAutoGame) {
+        _inAutoGame = false;
+        updatePresence(
+          status: _preAutoStatus,
+          location: _preAutoLocation,
+          customNote: _preAutoNote,
+        );
+      }
+      notifyListeners();
+    }));
+
+    _subs.add(_audioStt.healthStream.listen((_) => notifyListeners()));
+  }
+
+  void _applyAutoGame(String gameName) {
+    if (!_inAutoGame) {
+      final cur = selfPresence;
+      _preAutoStatus =
+          cur.status == PresenceStatus.gaming ? PresenceStatus.online : cur.status;
+      _preAutoLocation = cur.location == 'In Game' ? 'At Desk' : cur.location;
+      _preAutoNote = cur.customNote;
+      _inAutoGame = true;
+    }
+    updatePresence(
+      status: PresenceStatus.gaming,
+      location: 'In Game',
+      customNote: 'Playing $gameName',
+    );
+  }
+
+  void _onBackgroundTick() {
+    for (final s in _schedules) {
+      if (s.isDue && !_alertedScheduleIds.contains(s.id)) {
+        _alertedScheduleIds.add(s.id);
+        showToast(title: 'Plan Due Now', message: s.title);
+        if (_settings.notificationsEnabled) {
+          _notifications.showSystemToast(
+            title: 'BBBL Reminder • ${s.title}',
+            body: s.note.isNotEmpty ? s.note : 'Scheduled time has arrived!',
+            playSound: _settings.soundEffectsEnabled,
+            urgent: true,
+          );
+        }
+      }
+    }
+
+    if (_settings.autoIdleEnabled &&
+        _connectionState == WsConnectionState.connected &&
+        !_inAutoGame) {
+      final idleSecs = _gameDetector.getSystemIdleSeconds();
+      final thresholdSecs = _settings.autoIdleMinutes * 60;
+      final cur = selfPresence;
+
+      if (idleSecs >= thresholdSecs && !_inAutoIdle && cur.status == PresenceStatus.online) {
+        _preAutoStatus = cur.status;
+        _preAutoLocation = cur.location;
+        _preAutoNote = cur.customNote;
+        _inAutoIdle = true;
+        updatePresence(
+          status: PresenceStatus.idle,
+          location: cur.location,
+          customNote: cur.customNote,
+        );
+      } else if (idleSecs < 20 && _inAutoIdle) {
+        _inAutoIdle = false;
+        updatePresence(
+          status: _preAutoStatus,
+          location: _preAutoLocation,
+          customNote: _preAutoNote,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  void _markUnreadFriendMessages() {
+    final unreadIds = _messages
+        .where((m) => m.senderId != _settings.userId && !m.readBy.contains(_settings.userId))
+        .map((m) => m.id)
+        .toList();
+    if (unreadIds.isNotEmpty) {
+      _ws.markMessagesRead(unreadIds);
+    }
+  }
+
+  Future<void> connectRelay() async {
+    _roomFullEvent = null;
+    if (!_settings.hasRelayUrl) {
+      await _ws.disconnect();
+      return;
+    }
+    await _ws.connect(
+      relayUrl: _settings.relayUrl,
+      roomCode: _settings.roomCode,
+      userId: _settings.userId,
+      displayName: _settings.displayName,
+      avatarData: _settings.avatarData,
+    );
+  }
+
+  Future<void> updateSettings(AppSettings updated, {bool reconnect = false}) async {
+    final prevGameDetect = _settings.autoGameDetect;
+    final relayOrRoomChanged = updated.relayUrl.trim() != _settings.relayUrl.trim() ||
+        updated.roomCode.trim().toUpperCase() != _settings.roomCode.trim().toUpperCase() ||
+        updated.displayName.trim() != _settings.displayName.trim();
+    final avatarChanged = updated.avatarData != _settings.avatarData;
+
+    _settings = updated;
+    await _storage.saveSettings(updated);
+
+    if (updated.autoGameDetect && !prevGameDetect) {
+      _gameDetector.start();
+    } else if (!updated.autoGameDetect && prevGameDetect) {
+      _gameDetector.stop();
+      _inAutoGame = false;
+    }
+
+    if (reconnect || relayOrRoomChanged) {
+      await connectRelay();
+    } else if (avatarChanged && _connectionState == WsConnectionState.connected) {
+      final cur = selfPresence;
+      _ws.updatePresence(
+        status: cur.status,
+        location: cur.location,
+        customNote: cur.customNote,
+        avatarData: updated.avatarData,
+        returnAt: cur.returnAt,
+      );
+    }
+
+    notifyListeners();
+  }
+
+  void sendMessage({String body = '', String? imageData}) {
+    if (_connectionState != WsConnectionState.connected) {
+      showToast(
+        title: 'Not Connected',
+        message: 'Connect a Cloudflare Relay in Settings to send messages.',
+        isError: true,
+      );
+      return;
+    }
+    _ws.sendMessage(body: body, imageData: imageData);
+  }
+
+  void setTyping(bool isTyping) {
+    _ws.sendTyping(isTyping);
+  }
+
+  void updatePresence({
+    required PresenceStatus status,
+    required String location,
+    required String customNote,
+    DateTime? returnAt,
+    bool updatedViaVoice = false,
+  }) {
+    if (status != PresenceStatus.gaming) _inAutoGame = false;
+    if (status != PresenceStatus.idle) _inAutoIdle = false;
+
+    _ws.updatePresence(
+      status: status,
+      location: location,
+      customNote: customNote,
+      avatarData: _settings.avatarData,
+      returnAt: returnAt,
+      updatedViaVoice: updatedViaVoice,
+    );
+  }
+
+  void applyVoiceStatusTranscript(String transcript) {
+    final parsed = VoiceStatusParser.parse(transcript);
+    updatePresence(
+      status: parsed.status,
+      location: parsed.location,
+      customNote: parsed.customNote,
+      returnAt: parsed.returnAt,
+      updatedViaVoice: true,
+    );
+    showToast(
+      title: 'Voice Status Updated',
+      message: '${parsed.status.label} • ${parsed.location}',
+    );
+  }
+
+  void createSchedule({
+    required String title,
+    required String note,
+    required DateTime scheduledFor,
+  }) {
+    _ws.createSchedule(title: title, note: note, scheduledFor: scheduledFor);
+  }
+
+  void respondSchedule({
+    required String scheduleId,
+    required ScheduleStatus status,
+    int? snoozeMinutes,
+  }) {
+    _ws.respondSchedule(
+      scheduleId: scheduleId,
+      status: status,
+      snoozeMinutes: snoozeMinutes,
+    );
+  }
+
+  void cancelSchedule(String scheduleId) {
+    _ws.cancelSchedule(scheduleId);
+  }
+
+  void sendNudge(String reason) {
+    if (_connectionState != WsConnectionState.connected) return;
+    _ws.sendNudge(reason);
+    showToast(title: 'Nudge Sent', message: reason);
+  }
+
+  void clearRoomHistory() {
+    if (_connectionState != WsConnectionState.connected) return;
+    _ws.clearRoomHistory();
+  }
+
+  Future<void> syncGameDatabase() async {
+    final ok = await _gameDetector.syncFromRemote();
+    notifyListeners();
+    showToast(
+      title: ok ? 'Game Database Synced' : 'Using Built-in Game List',
+      message: '${_gameDetector.loadedGameCount} Windows games loaded (${_gameDetector.databaseSource}).',
+    );
+  }
+
+  void playTestChime({bool urgent = false}) {
+    _notifications.playChime(urgent: urgent);
+    showToast(
+      title: 'BBBL Notification',
+      message: urgent
+          ? 'Nudge & reminder chime preview!'
+          : 'Smooth Telegram-style notification & chime preview!',
+      senderName: _settings.displayName,
+      senderAvatar: _settings.avatarData,
+      senderStatus: selfPresence.status,
+    );
+  }
+
+  Future<void> refreshStorageStats() async {
+    if (!_settings.hasRelayUrl) return;
+    final stats = await _deployer.fetchRoomStats(
+      relayUrl: _settings.relayUrl,
+      roomCode: _settings.roomCode,
+    );
+    if (stats != null) {
+      _storageStats = stats;
+      notifyListeners();
+    }
+  }
+
+  void dismissRoomFullBanner() {
+    _roomFullEvent = null;
+    notifyListeners();
+  }
+
+  void showToast({
+    required String title,
+    required String message,
+    bool isError = false,
+    String? senderName,
+    String? senderAvatar,
+    PresenceStatus? senderStatus,
+    DateTime? timestamp,
+  }) {
+    _toastTimer?.cancel();
+    _toastCounter++;
+    _activeToast = ToastNotice(
+      id: _toastCounter,
+      title: title,
+      message: message,
+      isError: isError,
+      senderName: senderName,
+      senderAvatar: senderAvatar,
+      senderStatus: senderStatus,
+      timestamp: timestamp,
+    );
+    notifyListeners();
+    _toastTimer = Timer(const Duration(milliseconds: 4200), () {
+      _activeToast = null;
+      notifyListeners();
+    });
+  }
+
+  void dismissToast() {
+    _toastTimer?.cancel();
+    _activeToast = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _backgroundTickTimer?.cancel();
+    _friendTypingResetTimer?.cancel();
+    _toastTimer?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _ws.dispose();
+    _gameDetector.dispose();
+    _audioStt.dispose();
+    _notifications.dispose();
+    super.dispose();
+  }
+}

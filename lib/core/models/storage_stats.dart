@@ -1,0 +1,74 @@
+import '../constants/protocol_constants.dart';
+
+/// Real-time SQLite Durable Object storage telemetry returned by BbblRoom.
+class StorageStats {
+  const StorageStats({
+    required this.usedBytes,
+    required this.limitBytes,
+    required this.remainingBytes,
+    required this.usedPercent,
+    required this.messageCount,
+    required this.photoCount,
+    required this.scheduleCount,
+    required this.peerCount,
+    required this.maxUsers,
+  });
+
+  final int usedBytes;
+  final int limitBytes;
+  final int remainingBytes;
+  final double usedPercent;
+  final int messageCount;
+  final int photoCount;
+  final int scheduleCount;
+  final int peerCount;
+  final int maxUsers;
+
+  static const StorageStats empty = StorageStats(
+    usedBytes: 0,
+    limitBytes: BbblConstants.sqliteFreeTierLimitBytes,
+    remainingBytes: BbblConstants.sqliteFreeTierLimitBytes,
+    usedPercent: 0,
+    messageCount: 0,
+    photoCount: 0,
+    scheduleCount: 0,
+    peerCount: 0,
+    maxUsers: BbblConstants.maxUsersPerRoom,
+  );
+
+  double get ratio => limitBytes <= 0 ? 0.0 : (usedBytes / limitBytes).clamp(0.0, 1.0);
+
+  factory StorageStats.fromJson(Map<String, dynamic> json) {
+    final limit = _toInt(json['limit_bytes'], BbblConstants.sqliteFreeTierLimitBytes);
+    final used = _toInt(json['used_bytes'], 0);
+    final remaining = _toInt(json['remaining_bytes'], (limit - used).clamp(0, limit));
+    final percent = _toDouble(
+      json['used_percent'],
+      limit > 0 ? (used / limit) * 100.0 : 0.0,
+    );
+
+    return StorageStats(
+      usedBytes: used,
+      limitBytes: limit,
+      remainingBytes: remaining,
+      usedPercent: percent,
+      messageCount: _toInt(json['message_count'], 0),
+      photoCount: _toInt(json['photo_count'], 0),
+      scheduleCount: _toInt(json['schedule_count'], 0),
+      peerCount: _toInt(json['peer_count'], 0),
+      maxUsers: _toInt(json['max_users'], BbblConstants.maxUsersPerRoom),
+    );
+  }
+
+  static int _toInt(dynamic v, int fallback) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '') ?? fallback;
+  }
+
+  static double _toDouble(dynamic v, double fallback) {
+    if (v is double) return v;
+    if (v is num) return v.toDouble();
+    return double.tryParse(v?.toString() ?? '') ?? fallback;
+  }
+}

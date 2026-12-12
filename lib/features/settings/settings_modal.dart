@@ -1,0 +1,799 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import '../../core/app_controller.dart';
+import '../../core/theme/bbbl_theme.dart';
+import '../../core/utils/image_compressor.dart';
+import '../../services/audio_stt_service.dart';
+import '../../services/cloudflare_deployer.dart';
+import '../../widgets/bbbl_avatar.dart';
+import '../../widgets/bbbl_button.dart';
+import '../../widgets/bbbl_icon.dart';
+import '../../widgets/storage_meter_card.dart';
+
+/// Comprehensive 4-tab Settings modal:
+/// 1) Profile & Room  2) Cloudflare Relay & In-App Deployer  3) Audio & Voice  4) SQLite Storage & System
+class SettingsModal extends StatefulWidget {
+  const SettingsModal({
+    super.key,
+    required this.controller,
+  });
+
+  final AppController controller;
+
+  @override
+  State<SettingsModal> createState() => _SettingsModalState();
+}
+
+class _SettingsModalState extends State<SettingsModal> with SingleTickerProviderStateMixin {
+  late final TabController _tabCtrl;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _roomCtrl;
+  late final TextEditingController _relayUrlCtrl;
+  late final TextEditingController _workerNameCtrl;
+  final TextEditingController _cfTokenCtrl = TextEditingController();
+  late final TextEditingController _sttKeyCtrl;
+
+  String? _avatarData;
+  late int _selectedMicId;
+  late String _selectedMicName;
+  late String _sttLanguage;
+  late bool _autoGameDetect;
+  late bool _autoIdleEnabled;
+  late bool _notificationsEnabled;
+  late bool _soundEffectsEnabled;
+
+  bool _deploying = false;
+  final List<String> _deployLogs = <String>[];
+  String? _deployStatusMsg;
+  bool _deploySuccess = false;
+
+  bool _testingRelay = false;
+  RelayConnectionTestResult? _testResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabCtrl = TabController(length: 4, vsync: this);
+    final s = widget.controller.settings;
+    _nameCtrl = TextEditingController(text: s.displayName);
+    _roomCtrl = TextEditingController(text: s.roomCode);
+    _relayUrlCtrl = TextEditingController(text: s.relayUrl);
+    _workerNameCtrl = TextEditingController(text: s.cloudflareWorkerName);
+    _sttKeyCtrl = TextEditingController(text: s.sttApiKey);
+    _avatarData = s.avatarData;
+    _selectedMicId = s.selectedMicDeviceId;
+    _selectedMicName = s.selectedMicName;
+    _sttLanguage = s.sttLanguage;
+    _autoGameDetect = s.autoGameDetect;
+    _autoIdleEnabled = s.autoIdleEnabled;
+    _notificationsEnabled = s.notificationsEnabled;
+    _soundEffectsEnabled = s.soundEffectsEnabled;
+
+    widget.controller.audioStt.refreshMicrophones().then((_) {
+      if (mounted) setState(() {});
+    });
+    widget.controller.refreshStorageStats();
+  }
+
+  @override
+  void dispose() {
+    _tabCtrl.dispose();
+    _nameCtrl.dispose();
+    _roomCtrl.dispose();
+    _relayUrlCtrl.dispose();
+    _workerNameCtrl.dispose();
+    _cfTokenCtrl.dispose();
+    _sttKeyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickAvatar() async {
+    final res = await FilePicker.platform.pickFiles(type: FileType.image);
+    if (res == null || res.files.isEmpty || res.files.single.path == null) return;
+    final bytes = await File(res.files.single.path!).readAsBytes();
+    final compressed = ImageCompressor.compressAvatar(bytes);
+    if (compressed != null && mounted) {
+      setState(() => _avatarData = compressed);
+    }
+  }
+
+  Future<void> _saveAndClose() async {
+    final cur = widget.controller.settings;
+    final next = cur.copyWith(
+      displayName: _nameCtrl.text.trim().isEmpty ? 'Player' : _nameCtrl.text.trim(),
+      roomCode: _roomCtrl.text.trim().isEmpty
+          ? 'BBBL-01'
+          : _roomCtrl.text.trim().toUpperCase(),
+      relayUrl: _relayUrlCtrl.text.trim(),
+      cloudflareWorkerName: _workerNameCtrl.text.trim().isEmpty
+          ? 'bbbl-relay'
+          : _workerNameCtrl.text.trim(),
+      avatarData: _avatarData,
+      clearAvatar: _avatarData == null,
+      selectedMicDeviceId: _selectedMicId,
+      selectedMicName: _selectedMicName,
+      sttLanguage: _sttLanguage,
+      sttApiKey: _sttKeyCtrl.text.trim(),
+      autoGameDetect: _autoGameDetect,
+      autoIdleEnabled: _autoIdleEnabled,
+      notificationsEnabled: _notificationsEnabled,
+      soundEffectsEnabled: _soundEffectsEnabled,
+    );
+    await widget.controller.updateSettings(next, reconnect: true);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _runCloudflareDeploy() async {
+    setState(() {
+      _deploying = true;
+      _deployLogs.clear();
+      _deployStatusMsg = null;
+      _deploySuccess = false;
+    });
+
+    final result = await widget.controller.deployer.deployRelay(
+      apiToken: _cfTokenCtrl.text.trim(),
+      workerName: _workerNameCtrl.text.trim().isEmpty
+          ? 'bbbl-relay'
+          : _workerNameCtrl.text.trim(),
+      onProgress: (step) {
+        if (mounted) {
+          setState(() => _deployLogs.add(step));
+        }
+      },
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _deploying = false;
+      _deploySuccess = result.success;
+      _deployStatusMsg = result.message;
+      if (result.success && result.wssUrl != null) {
+        _relayUrlCtrl.text = result.wssUrl!;
+      }
+    });
+
+    if (result.success && result.wssUrl != null) {
+      final cur = widget.controller.settings;
+      await widget.controller.updateSettings(
+        cur.copyWith(
+          relayUrl: result.wssUrl!,
+          cloudflareWorkerName: _workerNameCtrl.text.trim(),
+        ),
+        reconnect: true,
+      );
+      _cfTokenCtrl.clear();
+    }
+  }
+
+  Future<void> _runConnectionTest() async {
+    setState(() {
+      _testingRelay = true;
+      _testResult = null;
+    });
+    final res = await widget.controller.deployer.testConnection(
+      relayUrl: _relayUrlCtrl.text.trim(),
+      roomCode: _roomCtrl.text.trim().isEmpty ? 'BBBL-01' : _roomCtrl.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _testingRelay = false;
+      _testResult = res;
+    });
+  }
+
+  Future<void> _confirmClearHistory() async {
+    final confirmed = await showBbblAnimatedDialog<bool>(
+      context: context,
+      barrierLabel: 'Clear History',
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Room History?'),
+        content: const Text(
+          'This permanently deletes all messages and photos stored in this room\'s Cloudflare SQLite Durable Object and runs VACUUM to reclaim storage space.',
+          style: TextStyle(fontSize: 13, color: BbblColors.textSecondary, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(backgroundColor: BbblColors.danger),
+            child: const Text('Delete All Messages'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      widget.controller.clearRoomHistory();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+      child: SizedBox(
+        width: 680,
+        height: 620,
+        child: Column(
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+              child: Row(
+                children: [
+                  const BbblIcon('settings', size: 19, color: BbblColors.accentCyan),
+                  const SizedBox(width: 10),
+                  const Text(
+                    'BBBL Settings',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const BbblIcon('close', size: 17, color: BbblColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            TabBar(
+              controller: _tabCtrl,
+              indicatorColor: BbblColors.accentCyan,
+              labelColor: BbblColors.textPrimary,
+              unselectedLabelColor: BbblColors.textMuted,
+              dividerColor: BbblColors.border,
+              labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              tabs: const [
+                Tab(text: 'Profile & Room'),
+                Tab(text: 'Cloudflare Relay'),
+                Tab(text: 'Audio & Voice'),
+                Tab(text: 'SQLite Storage'),
+              ],
+            ),
+            Expanded(
+              child: TabBarView(
+                controller: _tabCtrl,
+                children: [
+                  _buildProfileTab(),
+                  _buildCloudflareTab(),
+                  _buildAudioTab(),
+                  _buildStorageTab(),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(
+                children: [
+                  Text(
+                    'BBBL v2.0.2 • Liquid Glass Edition',
+                    style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
+                  ),
+                  const Spacer(),
+                  BbblAnimatedButton(
+                    onTap: () => Navigator.of(context).pop(),
+                    label: 'Cancel',
+                    compact: true,
+                  ),
+                  const SizedBox(width: 10),
+                  BbblAnimatedButton(
+                    onTap: _saveAndClose,
+                    label: 'Save & Connect',
+                    iconName: 'check',
+                    isPrimary: true,
+                    compact: true,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProfileTab() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Row(
+          children: [
+            BbblAvatar(
+              displayName: _nameCtrl.text,
+              avatarData: _avatarData,
+              size: 58,
+            ),
+            const SizedBox(width: 16),
+            OutlinedButton.icon(
+              onPressed: _pickAvatar,
+              icon: const BbblIcon('photo', size: 15, color: BbblColors.accentCyan),
+              label: const Text('Upload Avatar'),
+            ),
+            if (_avatarData != null) ...[
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => setState(() => _avatarData = null),
+                child: const Text('Remove', style: TextStyle(color: BbblColors.danger)),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'Display Name'),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: TextField(
+                controller: _roomCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Private Room Code (Max 2 People)',
+                  hintText: 'BBBL-01',
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _switchRow(
+          title: 'Automatic Native Windows Game Detection',
+          subtitle:
+              'Discord Detectable DB: ${widget.controller.gameDetector.loadedGameCount} Windows games (${widget.controller.gameDetector.databaseSource})',
+          value: _autoGameDetect,
+          onChanged: (v) => setState(() => _autoGameDetect = v),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                await widget.controller.syncGameDatabase();
+                if (mounted) setState(() {});
+              },
+              icon: const BbblIcon('refresh', size: 14, color: BbblColors.accentCyan),
+              label: const Text('Sync Discord Detectable Game List from GitHub'),
+            ),
+          ),
+        ),
+        _switchRow(
+          title: 'Auto-Idle Presence',
+          subtitle: 'Automatically sets status to Idle after 10 minutes of keyboard/mouse inactivity',
+          value: _autoIdleEnabled,
+          onChanged: (v) => setState(() => _autoIdleEnabled = v),
+        ),
+        _switchRow(
+          title: 'Desktop Notifications',
+          subtitle: 'Show Windows toast alerts for messages, nudges, and due plans',
+          value: _notificationsEnabled,
+          onChanged: (v) => setState(() => _notificationsEnabled = v),
+        ),
+        _switchRow(
+          title: 'Alert Sound Chimes',
+          subtitle: 'Play subtle Windows chime on nudges and incoming messages',
+          value: _soundEffectsEnabled,
+          onChanged: (v) => setState(() => _soundEffectsEnabled = v),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCloudflareTab() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          'Active Relay Endpoint',
+          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _relayUrlCtrl,
+                style: BbblTheme.monoStyle(fontSize: 12, color: BbblColors.textPrimary),
+                decoration: const InputDecoration(
+                  hintText: 'wss://bbbl-relay.<your-subdomain>.workers.dev/ws',
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              onPressed: _testingRelay ? null : _runConnectionTest,
+              icon: _testingRelay
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const BbblIcon('refresh', size: 15, color: BbblColors.accentCyan),
+              label: const Text('Test Connection'),
+            ),
+          ],
+        ),
+        if (_testResult != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: (_testResult!.success ? BbblColors.online : BbblColors.danger)
+                  .withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: _testResult!.success ? BbblColors.online : BbblColors.danger,
+              ),
+            ),
+            child: Text(
+              _testResult!.summary,
+              style: BbblTheme.monoStyle(
+                fontSize: 11.5,
+                color: _testResult!.success ? BbblColors.online : BbblColors.danger,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            color: BbblColors.bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: BbblColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  BbblIcon('cloud', size: 17, color: BbblColors.accentCyan),
+                  SizedBox(width: 8),
+                  Text(
+                    '1-Click In-App Cloudflare SQLite Deployer',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Paste a Cloudflare API Token ("Edit Cloudflare Workers" template). BBBL auto-detects your Account ID & workers.dev subdomain, uploads the SQLite Durable Object Worker, and auto-fills your live wss:// URL. Token is never saved to disk.',
+                style: TextStyle(fontSize: 11.5, color: BbblColors.textSecondary, height: 1.45),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 175,
+                    child: TextField(
+                      controller: _workerNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Worker Name',
+                        hintText: 'bbbl-relay',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _cfTokenCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Cloudflare API Token',
+                        hintText: 'Paste token here...',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton.icon(
+                onPressed: _deploying ? null : _runCloudflareDeploy,
+                icon: _deploying
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const BbblIcon('cloud', size: 15, color: Colors.white),
+                label: Text(_deploying ? 'Deploying SQLite Worker...' : 'Deploy Relay Now'),
+              ),
+              if (_deployLogs.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: BbblColors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: BbblColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: _deployLogs
+                        .map((line) => Text(
+                              line,
+                              style: BbblTheme.monoStyle(
+                                fontSize: 11,
+                                color: BbblColors.textSecondary,
+                              ),
+                            ))
+                        .toList(),
+                  ),
+                ),
+              ],
+              if (_deployStatusMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _deployStatusMsg!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _deploySuccess ? BbblColors.online : BbblColors.danger,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAudioTab() {
+    final stt = widget.controller.audioStt;
+    final devices = stt.devices;
+    final healthColor = stt.health == MicHealthState.ready || stt.health == MicHealthState.recording
+        ? BbblColors.online
+        : (stt.health == MicHealthState.permissionDenied ||
+                stt.health == MicHealthState.noMicrophone
+            ? BbblColors.danger
+            : BbblColors.warning);
+
+    final validSelectedId =
+        devices.any((d) => d.deviceId == _selectedMicId) ? _selectedMicId : -1;
+
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        // Live Microphone Health Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: BbblColors.bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: healthColor.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              BbblIcon(
+                stt.health == MicHealthState.permissionDenied ||
+                        stt.health == MicHealthState.noMicrophone
+                    ? 'mic_off'
+                    : 'mic',
+                size: 20,
+                color: healthColor,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _micHealthLabel(stt.health),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: healthColor,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      stt.statusDetail,
+                      style: const TextStyle(fontSize: 12, color: BbblColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await stt.refreshMicrophones();
+                  if (mounted) setState(() {});
+                },
+                icon: const BbblIcon('refresh', size: 14, color: BbblColors.accentCyan),
+                label: const Text('Refresh'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // Microphone Selector Dropdown
+        DropdownButtonFormField<int>(
+          initialValue: validSelectedId,
+          dropdownColor: BbblColors.surfaceElevated,
+          iconEnabledColor: BbblColors.textSecondary,
+          style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
+          decoration: const InputDecoration(labelText: 'Active Microphone Input Device'),
+          items: devices
+              .map((d) => DropdownMenuItem<int>(
+                    value: d.deviceId,
+                    child: Text(
+                      d.name,
+                      style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
+                    ),
+                  ))
+              .toList(),
+          onChanged: (val) {
+            if (val == null) return;
+            final match = devices.firstWhere(
+              (d) => d.deviceId == val,
+              orElse: () => devices.first,
+            );
+            setState(() {
+              _selectedMicId = match.deviceId;
+              _selectedMicName = match.name;
+            });
+          },
+        ),
+        const SizedBox(height: 16),
+
+        // Speech-to-Text Language Selector (EN / FA)
+        DropdownButtonFormField<String>(
+          initialValue: _sttLanguage == 'fa-IR' ? 'fa-IR' : 'en-US',
+          dropdownColor: BbblColors.surfaceElevated,
+          iconEnabledColor: BbblColors.textSecondary,
+          style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
+          decoration: const InputDecoration(
+            labelText: 'Speech-to-Text Language (Chat Dictation & Voice Status)',
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: 'en-US',
+              child: Text('English (en-US)', style: TextStyle(color: BbblColors.textPrimary)),
+            ),
+            DropdownMenuItem(
+              value: 'fa-IR',
+              child: Text('Persian / فارسی (fa-IR)', style: TextStyle(color: BbblColors.textPrimary)),
+            ),
+          ],
+          onChanged: (val) {
+            if (val != null) setState(() => _sttLanguage = val);
+          },
+        ),
+        const SizedBox(height: 16),
+
+        // Optional Whisper API Key (Groq free tier gsk_... or OpenAI sk-...) for EN + FA STT
+        TextField(
+          controller: _sttKeyCtrl,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Whisper API Key (Optional — Free Groq gsk_... for EN & فارسی)',
+            hintText: 'Leave blank for offline Windows English STT',
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // Privacy launcher + Test Chime preview
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            OutlinedButton.icon(
+              onPressed: stt.openMicrophonePrivacySettings,
+              icon: const BbblIcon('shield', size: 15, color: BbblColors.accentCyan),
+              label: const Text('Windows Mic Privacy Settings'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => widget.controller.playTestChime(),
+              icon: const BbblIcon('nudge', size: 15, color: BbblColors.accentCyan),
+              label: const Text('Test Telegram Notification & Chime'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStorageTab() {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        StorageMeterCard(
+          stats: widget.controller.storageStats,
+          compact: false,
+          onRefresh: () async {
+            await widget.controller.refreshStorageStats();
+            if (mounted) setState(() {});
+          },
+          onClearHistory: _confirmClearHistory,
+        ),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: BbblColors.bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: BbblColors.borderSubtle),
+          ),
+          child: const Text(
+            'BBBL stores messages, compressed photos, presence, and schedules inside a dedicated Cloudflare Durable Object SQLite database per room with WebSocket Hibernation enabled. The free tier includes 5 GB of SQLite storage.',
+            style: TextStyle(fontSize: 12, color: BbblColors.textSecondary, height: 1.5),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _switchRow({
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: value ? BbblColors.primary.withValues(alpha: 0.08) : BbblColors.bg,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: value ? BbblColors.primary.withValues(alpha: 0.35) : BbblColors.borderSubtle,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: BbblColors.textPrimary),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11.5, color: BbblColors.textMuted),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: value,
+            activeTrackColor: BbblColors.primary,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _micHealthLabel(MicHealthState state) {
+    switch (state) {
+      case MicHealthState.ready:
+        return 'Microphone Ready';
+      case MicHealthState.noMicrophone:
+        return 'No Microphone Found';
+      case MicHealthState.permissionDenied:
+        return 'Microphone Permission Denied';
+      case MicHealthState.recording:
+        return 'Recording Audio...';
+      case MicHealthState.transcribing:
+        return 'Transcribing Speech...';
+      case MicHealthState.error:
+        return 'Microphone Error';
+    }
+  }
+}

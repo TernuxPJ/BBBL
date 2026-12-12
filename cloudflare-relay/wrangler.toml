@@ -1,0 +1,12 @@
+name = "bbbl-relay"
+main = "src/worker.js"
+compatibility_date = "2025-05-01"
+
+[durable_objects]
+bindings = [
+  { name = "BBBL_ROOM", class_name = "BbblRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BbblRoom"]
