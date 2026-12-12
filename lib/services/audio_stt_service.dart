@@ -160,6 +160,16 @@ class AudioSttService {
   MicHealthState _health = MicHealthState.ready;
   MicHealthState get health => _health;
 
+  final _healthController = StreamController<MicHealthState>.broadcast();
+  Stream<MicHealthState> get healthStream => _healthController.stream;
+
+  void _setHealth(MicHealthState next) {
+    _health = next;
+    if (!_healthController.isClosed) {
+      _healthController.add(next);
+    }
+  }
+
   String _statusDetail = 'Ready to record voice messages';
   String get statusDetail => _statusDetail;
 
@@ -193,7 +203,7 @@ class AudioSttService {
   Future<List<AudioInputDevice>> refreshMicrophones() async {
     if (!Platform.isWindows) {
       _devices = const [AudioInputDevice(deviceId: -1, name: 'Default Microphone')];
-      _health = MicHealthState.ready;
+      _setHealth(MicHealthState.ready);
       _statusDetail = 'Ready';
       return _devices;
     }
@@ -213,7 +223,7 @@ class AudioSttService {
       final count = getNumDevs();
       if (count == 0) {
         _devices = const [];
-        _health = MicHealthState.noMicrophone;
+        _setHealth(MicHealthState.noMicrophone);
         _statusDetail = 'No microphone detected. Plug in a microphone and click Refresh.';
         return _devices;
       }
@@ -236,10 +246,10 @@ class AudioSttService {
       }
 
       _devices = found;
-      _health = MicHealthState.ready;
+      _setHealth(MicHealthState.ready);
       _statusDetail = '${count == 1 ? '1 microphone' : '$count microphones'} ready';
     } catch (e) {
-      _health = MicHealthState.error;
+      _setHealth(MicHealthState.error);
       _statusDetail = 'Audio subsystem check failed: $e';
     }
     return _devices;
@@ -258,7 +268,7 @@ class AudioSttService {
     stopPlayback();
 
     if (!Platform.isWindows) {
-      _health = MicHealthState.error;
+      _setHealth(MicHealthState.error);
       _statusDetail = 'Native voice recording is supported on Windows desktop.';
       return false;
     }
@@ -297,10 +307,10 @@ class AudioSttService {
       if (openRes != 0) {
         calloc.free(hwiPtr);
         if (openRes == 4 || openRes == 5 || openRes == 32) {
-          _health = MicHealthState.permissionDenied;
+          _setHealth(MicHealthState.permissionDenied);
           _statusDetail = 'Microphone access blocked or busy. Check Windows Mic Privacy.';
         } else {
-          _health = MicHealthState.error;
+          _setHealth(MicHealthState.error);
           _statusDetail = 'Could not open microphone (Win32 code $openRes).';
         }
         return false;
@@ -330,7 +340,7 @@ class AudioSttService {
       _isRecording = true;
       _recordStartedAt = DateTime.now();
       _capturedLevels.clear();
-      _health = MicHealthState.recording;
+      _setHealth(MicHealthState.recording);
       _statusDetail = 'Recording voice message...';
 
       _levelPollTimer?.cancel();
@@ -358,7 +368,7 @@ class AudioSttService {
       return true;
     } catch (e) {
       _cleanupRecordingHandles();
-      _health = MicHealthState.error;
+      _setHealth(MicHealthState.error);
       _statusDetail = 'Recording failed: $e';
       return false;
     }
@@ -372,7 +382,7 @@ class AudioSttService {
     _levelPollTimer = null;
     _levelController.add(0.0);
     _cleanupRecordingHandles();
-    _health = MicHealthState.ready;
+    _setHealth(MicHealthState.ready);
     _statusDetail = 'Ready to record voice messages';
   }
 
@@ -409,7 +419,7 @@ class AudioSttService {
       _cleanupRecordingHandles();
     }
 
-    _health = MicHealthState.ready;
+    _setHealth(MicHealthState.ready);
     _statusDetail = 'Ready to record voice messages';
 
     if (pcmBytes.length < 2200) {
@@ -570,6 +580,7 @@ class AudioSttService {
     cancelRecording();
     stopPlayback();
     _levelController.close();
+    _healthController.close();
     _playbackController.close();
   }
 }

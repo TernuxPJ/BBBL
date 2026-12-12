@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import '../models/proxy_config.dart';
+import '../core/models/proxy_config.dart';
 
 class ProxyCheckResult {
   const ProxyCheckResult({

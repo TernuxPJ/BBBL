@@ -110,16 +110,16 @@ class _ChatPanelState extends State<ChatPanel> {
     if (val.trim().isNotEmpty) {
       if (!_sentTypingTrue) {
         _sentTypingTrue = true;
-        widget.controller.sendTyping(true);
+        widget.controller.setTyping(true);
       }
       _typingStopTimer?.cancel();
       _typingStopTimer = Timer(const Duration(seconds: 2), () {
         _sentTypingTrue = false;
-        widget.controller.sendTyping(false);
+        widget.controller.setTyping(false);
       });
     } else if (_sentTypingTrue) {
       _sentTypingTrue = false;
-      widget.controller.sendTyping(false);
+      widget.controller.setTyping(false);
     }
   }
 
@@ -176,7 +176,7 @@ class _ChatPanelState extends State<ChatPanel> {
       _replyingTo = null;
     });
     _sentTypingTrue = false;
-    widget.controller.sendTyping(false);
+    widget.controller.setTyping(false);
     widget.controller.sendMessage(
       body: text,
       imageData: image,
@@ -197,7 +197,7 @@ class _ChatPanelState extends State<ChatPanel> {
       if (path == null) return;
 
       final bytes = await File(path).readAsBytes();
-      final compressed = ImageCompressor.compressToDataUri(bytes);
+      final compressed = ImageCompressor.compressChatPhoto(bytes);
       if (compressed == null) {
         widget.controller.showToast(
           title: 'Photo Error',
@@ -885,6 +885,7 @@ class _ChatPanelState extends State<ChatPanel> {
                                   msgDay.month != prevDay.month ||
                                   msgDay.day != prevDay.day;
                               final grouped = !showDateHeader &&
+                                  prev != null &&
                                   prev.senderId == msg.senderId &&
                                   !msg.hasReply &&
                                   msg.timestamp.difference(prev.timestamp).inMinutes < 5;
@@ -1416,7 +1417,6 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                         displayName: msg.senderName,
                         avatarData: widget.avatarData,
                         size: 36,
-                        showStatusDot: false,
                       ),
                     )
                   else
