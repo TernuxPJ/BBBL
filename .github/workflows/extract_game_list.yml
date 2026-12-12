@@ -1,0 +1,103 @@
+name: Extract Discord Detectable Game List
+
+on:
+  schedule:
+    # Refresh every Monday at 04:00 UTC
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract-games:
+    name: Fetch Discord Detectable Games -> assets/games/detectable_games.json
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch and normalize Discord detectable applications
+        run: |
+          python3 - << 'EOF'
+          import datetime, json, urllib.request
+          from pathlib import Path
+
+          URL = "https://discord.com/api/applications/detectable"
+          EXCLUDED = {
+              "steam.exe", "steamwebhelper.exe", "steamservice.exe",
+              "epicgameslauncher.exe", "epicwebhelper.exe",
+              "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe",
+              "battle.net.exe", "agent.exe", "discord.exe", "discordptb.exe",
+              "discordcanary.exe", "eadesktop.exe", "eaapp.exe", "eabackgroundservice.exe",
+              "ubisoftconnect.exe", "upc.exe", "goggalaxy.exe", "galaxyclient.exe",
+              "xboxpcapp.exe", "launcher.exe", "setup.exe", "unins000.exe",
+              "crashreporter.exe", "unitycrashhandler64.exe", "ue4prereqsetup_x64.exe",
+              "obs64.exe", "overwolf.exe", "curseforge.exe", "bbbl.exe",
+              "javaw.exe", "java.exe", "python.exe", "cmd.exe", "powershell.exe",
+          }
+
+          out_path = Path("assets/games/detectable_games.json")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+
+          # Preserve existing curated seed entries as base
+          games = {}
+          if out_path.exists():
+              try:
+                  old = json.loads(out_path.read_text(encoding="utf-8"))
+                  if isinstance(old.get("games"), dict):
+                      games.update({k.lower(): v for k, v in old["games"].items()})
+              except Exception:
+                  pass
+
+          req = urllib.request.Request(
+              URL,
+              headers={
+                  "User-Agent": "BBBL-GameList-Extractor/1.0 (+https://github.com)",
+                  "Accept": "application/json",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              apps = json.loads(resp.read().decode("utf-8"))
+
+          added = 0
+          for app in apps:
+              name = str(app.get("name") or "").strip()
+              if not name:
+                  continue
+              for exe in app.get("executables") or []:
+                  if str(exe.get("os") or "").lower() != "win32":
+                      continue
+                  raw_name = str(exe.get("name") or "").strip().replace("\\", "/")
+                  if not raw_name:
+                      continue
+                  base = raw_name.split("/")[-1].lower()
+                  if not base.endswith(".exe"):
+                      continue
+                  if base in EXCLUDED or len(base) < 5:
+                      continue
+                  if base not in games:
+                      games[base] = name
+                      added += 1
+
+          payload = {
+              "source": URL,
+              "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "count": len(games),
+              "games": dict(sorted(games.items())),
+          }
+          out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print(f"Extracted {len(games)} Windows game executables (+{added} new) -> {out_path}")
+          EOF
+
+      - name: Commit updated game database to assets/games/
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/games/detectable_games.json
+          if git diff --cached --quiet; then
+            echo "No changes to detectable_games.json"
+          else
+            git commit -m "chore(games): refresh Discord detectable Windows game list [skip ci]"
+            git push
+          fi
