@@ -1,37 +1,37 @@
 import 'package:flutter/material.dart';
 import '../models/user_presence.dart';
 
-/// BBBL Matte Obsidian & Electric Royal Blue / Cyan design system.
-/// Uses 100% locally bundled fonts (Inter, Vazirmatn, JetBrainsMono).
+/// BBBL Pure Monochrome Black & White design system.
+/// Zero gradients, zero splash latency, 100% locally bundled fonts (Inter, Vazirmatn, JetBrainsMono).
 class BbblColors {
   BbblColors._();
 
-  static const Color bg = Color(0xFF07090E);
-  static const Color surface = Color(0xFF0E1118);
-  static const Color surfaceElevated = Color(0xFF141925);
-  static const Color surfaceHover = Color(0xFF1A2131);
-  static const Color surfaceBright = Color(0xFF212A3E);
-  static const Color border = Color(0xFF232C40);
-  static const Color borderSubtle = Color(0xFF192030);
-  static const Color borderActive = Color(0xFF3B82F6);
+  static const Color bg = Color(0xFF08080A);
+  static const Color surface = Color(0xFF0F0F12);
+  static const Color surfaceElevated = Color(0xFF16161B);
+  static const Color surfaceHover = Color(0xFF202026);
+  static const Color surfaceBright = Color(0xFF2C2C34);
+  static const Color border = Color(0xFF27272E);
+  static const Color borderSubtle = Color(0xFF1B1B21);
+  static const Color borderActive = Color(0xFFFFFFFF);
 
-  static const Color primary = Color(0xFF2563EB);
-  static const Color primaryBright = Color(0xFF3B82F6);
-  static const Color primaryContainer = Color(0xFF17284B);
-  static const Color accentCyan = Color(0xFF38BDF8);
-  static const Color accentSoft = Color(0x242563EB);
+  static const Color primary = Color(0xFFFFFFFF);
+  static const Color primaryBright = Color(0xFFE4E4E7);
+  static const Color primaryContainer = Color(0xFF222228);
+  static const Color accentCyan = Color(0xFFFFFFFF);
+  static const Color accentSoft = Color(0x1EFFFFFF);
 
-  static const Color textPrimary = Color(0xFFF3F6FC);
-  static const Color textSecondary = Color(0xFFA8B6CC);
-  static const Color textMuted = Color(0xFF74849E);
+  static const Color textPrimary = Color(0xFFFAFAFA);
+  static const Color textSecondary = Color(0xFFA1A1AA);
+  static const Color textMuted = Color(0xFF71717A);
 
   static const Color online = Color(0xFF22C55E);
-  static const Color gaming = Color(0xFF38BDF8);
+  static const Color gaming = Color(0xFFE4E4E7);
   static const Color idle = Color(0xFFF59E0B);
-  static const Color afk = Color(0xFFF97316);
+  static const Color afk = Color(0xFFD4D4D8);
   static const Color busy = Color(0xFFEF4444);
-  static const Color out = Color(0xFFA855F7);
-  static const Color offline = Color(0xFF64748B);
+  static const Color out = Color(0xFFA1A1AA);
+  static const Color offline = Color(0xFF52525B);
 
   static const Color danger = Color(0xFFEF4444);
   static const Color warning = Color(0xFFF59E0B);
@@ -57,7 +57,7 @@ class BbblColors {
   }
 }
 
-/// Smooth scale + fade In/Out modal helper used across all BBBL dialogs.
+/// Fast, minimal fade modal helper (110ms) for snappy desktop responsiveness.
 Future<T?> showBbblAnimatedDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -68,21 +68,13 @@ Future<T?> showBbblAnimatedDialog<T>({
     context: context,
     barrierDismissible: barrierDismissible,
     barrierLabel: barrierLabel,
-    barrierColor: Colors.black.withValues(alpha: 0.62),
-    transitionDuration: const Duration(milliseconds: 220),
+    barrierColor: Colors.black.withValues(alpha: 0.72),
+    transitionDuration: const Duration(milliseconds: 110),
     pageBuilder: (ctx, anim, secondaryAnim) => builder(ctx),
     transitionBuilder: (ctx, anim, secondaryAnim, child) {
-      final curved = CurvedAnimation(
-        parent: anim,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
       return FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-          child: child,
-        ),
+        opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
+        child: child,
       );
     },
   );
@@ -107,6 +99,7 @@ class BbblTheme {
   }) {
     return TextStyle(
       fontFamily: fontMono,
+      fontFamilyFallback: fontFallback,
       fontSize: fontSize,
       fontWeight: fontWeight,
       color: color,
@@ -118,15 +111,15 @@ class BbblTheme {
     const colorScheme = ColorScheme.dark(
       brightness: Brightness.dark,
       primary: BbblColors.primary,
-      onPrimary: Colors.white,
+      onPrimary: BbblColors.bg,
       primaryContainer: BbblColors.primaryContainer,
       onPrimaryContainer: BbblColors.textPrimary,
-      secondary: BbblColors.accentCyan,
-      onSecondary: Colors.white,
+      secondary: BbblColors.primaryBright,
+      onSecondary: BbblColors.bg,
       secondaryContainer: BbblColors.primaryContainer,
       onSecondaryContainer: BbblColors.textPrimary,
-      tertiary: BbblColors.primaryBright,
-      onTertiary: Colors.white,
+      tertiary: BbblColors.textSecondary,
+      onTertiary: BbblColors.bg,
       surface: BbblColors.surface,
       onSurface: BbblColors.textPrimary,
       onSurfaceVariant: BbblColors.textSecondary,
@@ -182,6 +175,7 @@ class BbblTheme {
       fontFamilyFallback: fontFallback,
       textTheme: textTheme,
       primaryTextTheme: textTheme,
+      splashFactory: NoSplash.splashFactory,
       iconTheme: const IconThemeData(color: BbblColors.textPrimary, size: 18),
       dividerColor: BbblColors.border,
       dividerTheme: const DividerThemeData(
@@ -190,20 +184,19 @@ class BbblTheme {
         space: 1,
       ),
       cardColor: BbblColors.surface,
-      hoverColor: BbblColors.primary.withValues(alpha: 0.09),
-      highlightColor: BbblColors.primary.withValues(alpha: 0.14),
-      splashColor: BbblColors.accentCyan.withValues(alpha: 0.10),
-      focusColor: BbblColors.primaryBright.withValues(alpha: 0.16),
+      hoverColor: Colors.white.withValues(alpha: 0.06),
+      highlightColor: Colors.white.withValues(alpha: 0.10),
+      splashColor: Colors.transparent,
+      focusColor: Colors.white.withValues(alpha: 0.12),
       textSelectionTheme: TextSelectionThemeData(
-        cursorColor: BbblColors.accentCyan,
-        selectionColor: BbblColors.primary.withValues(alpha: 0.36),
-        selectionHandleColor: BbblColors.accentCyan,
+        cursorColor: Colors.white,
+        selectionColor: Colors.white.withValues(alpha: 0.24),
+        selectionHandleColor: Colors.white,
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: BbblColors.surface,
         surfaceTintColor: Colors.transparent,
-        elevation: 18,
-        shadowColor: Colors.black.withValues(alpha: 0.65),
+        elevation: 0,
         titleTextStyle: baseText.copyWith(
           fontSize: 16,
           fontWeight: FontWeight.w700,
@@ -215,15 +208,15 @@ class BbblTheme {
           height: 1.5,
         ),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           side: const BorderSide(color: BbblColors.border),
         ),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: BbblColors.surfaceElevated,
-        selectedColor: BbblColors.primary.withValues(alpha: 0.28),
+        selectedColor: Colors.white,
         disabledColor: BbblColors.surface,
-        checkmarkColor: BbblColors.accentCyan,
+        checkmarkColor: BbblColors.bg,
         deleteIconColor: BbblColors.textSecondary,
         labelStyle: baseText.copyWith(
           fontSize: 12,
@@ -233,11 +226,11 @@ class BbblTheme {
         secondaryLabelStyle: baseText.copyWith(
           fontSize: 12,
           fontWeight: FontWeight.w600,
-          color: Colors.white,
+          color: BbblColors.bg,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           side: const BorderSide(color: BbblColors.border),
         ),
         side: const BorderSide(color: BbblColors.border),
@@ -251,66 +244,72 @@ class BbblTheme {
         hintStyle: baseText.copyWith(color: BbblColors.textMuted, fontSize: 13),
         labelStyle: baseText.copyWith(color: BbblColors.textSecondary, fontSize: 12.5),
         floatingLabelStyle: baseText.copyWith(
-          color: BbblColors.accentCyan,
+          color: BbblColors.textPrimary,
           fontSize: 12.5,
           fontWeight: FontWeight.w600,
         ),
         helperStyle: baseText.copyWith(color: BbblColors.textMuted, fontSize: 11.5),
         errorStyle: baseText.copyWith(color: BbblColors.danger, fontSize: 11.5),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(9),
           borderSide: const BorderSide(color: BbblColors.border),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(9),
           borderSide: const BorderSide(color: BbblColors.border),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: BbblColors.primaryBright, width: 1.5),
+          borderRadius: BorderRadius.circular(9),
+          borderSide: const BorderSide(color: Colors.white, width: 1.4),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(9),
           borderSide: const BorderSide(color: BbblColors.danger),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: BbblColors.primary,
-          foregroundColor: Colors.white,
+          backgroundColor: Colors.white,
+          foregroundColor: BbblColors.bg,
           disabledBackgroundColor: BbblColors.surfaceElevated,
           disabledForegroundColor: BbblColors.textMuted,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          splashFactory: NoSplash.splashFactory,
+          animationDuration: Duration.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
           textStyle: baseText.copyWith(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: Colors.white,
+            color: BbblColors.bg,
           ),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: BbblColors.primary,
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          backgroundColor: Colors.white,
+          foregroundColor: BbblColors.bg,
+          splashFactory: NoSplash.splashFactory,
+          animationDuration: Duration.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
           textStyle: baseText.copyWith(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: Colors.white,
+            color: BbblColors.bg,
           ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: BbblColors.textPrimary,
-          backgroundColor: BbblColors.surfaceElevated.withValues(alpha: 0.55),
+          backgroundColor: BbblColors.surfaceElevated,
           side: const BorderSide(color: BbblColors.border),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          splashFactory: NoSplash.splashFactory,
+          animationDuration: Duration.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
           textStyle: baseText.copyWith(
             fontSize: 13,
             fontWeight: FontWeight.w500,
@@ -321,8 +320,10 @@ class BbblTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: BbblColors.textSecondary,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          splashFactory: NoSplash.splashFactory,
+          animationDuration: Duration.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           textStyle: baseText.copyWith(
             fontSize: 13,
             fontWeight: FontWeight.w600,
@@ -333,100 +334,96 @@ class BbblTheme {
         style: IconButton.styleFrom(
           foregroundColor: BbblColors.textPrimary,
           hoverColor: BbblColors.surfaceHover,
-          highlightColor: BbblColors.primary.withValues(alpha: 0.16),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          highlightColor: Colors.white.withValues(alpha: 0.12),
+          splashFactory: NoSplash.splashFactory,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return Colors.white;
+          if (states.contains(WidgetState.selected)) return BbblColors.bg;
           return BbblColors.textSecondary;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return BbblColors.primary;
+          if (states.contains(WidgetState.selected)) return Colors.white;
           return BbblColors.surfaceElevated;
         }),
         trackOutlineColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return BbblColors.primaryBright;
+          if (states.contains(WidgetState.selected)) return Colors.white;
           return BbblColors.border;
         }),
         trackOutlineWidth: WidgetStateProperty.all(1.1),
       ),
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return BbblColors.primary;
+          if (states.contains(WidgetState.selected)) return Colors.white;
           return BbblColors.surfaceElevated;
         }),
-        checkColor: WidgetStateProperty.all(Colors.white),
+        checkColor: WidgetStateProperty.all(BbblColors.bg),
         side: const BorderSide(color: BbblColors.border, width: 1.3),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return Colors.white;
+          return BbblColors.textMuted;
+        }),
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: BbblColors.surfaceElevated,
         surfaceTintColor: Colors.transparent,
         textStyle: baseText.copyWith(fontSize: 13, color: BbblColors.textPrimary),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           side: const BorderSide(color: BbblColors.border),
         ),
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(
           color: BbblColors.surfaceHover,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(7),
           border: Border.all(color: BbblColors.border),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.45),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
         ),
         textStyle: baseText.copyWith(
           fontSize: 11.5,
           fontWeight: FontWeight.w500,
           color: BbblColors.textPrimary,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        waitDuration: const Duration(milliseconds: 350),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        waitDuration: const Duration(milliseconds: 400),
       ),
       tabBarTheme: TabBarThemeData(
-        indicatorColor: BbblColors.accentCyan,
+        indicatorColor: Colors.white,
         labelColor: BbblColors.textPrimary,
         unselectedLabelColor: BbblColors.textMuted,
         dividerColor: BbblColors.border,
-        overlayColor: WidgetStateProperty.all(BbblColors.primary.withValues(alpha: 0.08)),
+        overlayColor: WidgetStateProperty.all(Colors.white.withValues(alpha: 0.06)),
         labelStyle: baseText.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600),
         unselectedLabelStyle: baseText.copyWith(fontSize: 12.5, fontWeight: FontWeight.w500),
       ),
       timePickerTheme: TimePickerThemeData(
         backgroundColor: BbblColors.surface,
         dialBackgroundColor: BbblColors.bg,
-        dialHandColor: BbblColors.primary,
+        dialHandColor: Colors.white,
         dialTextColor: WidgetStateColor.resolveWith((states) =>
-            states.contains(WidgetState.selected) ? Colors.white : BbblColors.textPrimary),
+            states.contains(WidgetState.selected) ? BbblColors.bg : BbblColors.textPrimary),
         hourMinuteColor: WidgetStateColor.resolveWith((states) =>
-            states.contains(WidgetState.selected)
-                ? BbblColors.primary.withValues(alpha: 0.28)
-                : BbblColors.surfaceElevated),
+            states.contains(WidgetState.selected) ? Colors.white : BbblColors.surfaceElevated),
         hourMinuteTextColor: WidgetStateColor.resolveWith((states) =>
-            states.contains(WidgetState.selected) ? Colors.white : BbblColors.textPrimary),
+            states.contains(WidgetState.selected) ? BbblColors.bg : BbblColors.textPrimary),
         dayPeriodColor: WidgetStateColor.resolveWith((states) =>
-            states.contains(WidgetState.selected)
-                ? BbblColors.primary.withValues(alpha: 0.28)
-                : BbblColors.surfaceElevated),
+            states.contains(WidgetState.selected) ? Colors.white : BbblColors.surfaceElevated),
         dayPeriodTextColor: WidgetStateColor.resolveWith((states) =>
-            states.contains(WidgetState.selected) ? Colors.white : BbblColors.textSecondary),
+            states.contains(WidgetState.selected) ? BbblColors.bg : BbblColors.textSecondary),
         dayPeriodBorderSide: const BorderSide(color: BbblColors.border),
-        entryModeIconColor: BbblColors.accentCyan,
+        entryModeIconColor: Colors.white,
         helpTextStyle: baseText.copyWith(
           fontSize: 12,
           fontWeight: FontWeight.w600,
           color: BbblColors.textSecondary,
         ),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           side: const BorderSide(color: BbblColors.border),
         ),
       ),
@@ -437,28 +434,28 @@ class BbblTheme {
         headerForegroundColor: BbblColors.textPrimary,
         weekdayStyle: baseText.copyWith(fontSize: 12, color: BbblColors.textMuted),
         dayForegroundColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return Colors.white;
+          if (states.contains(WidgetState.selected)) return BbblColors.bg;
           return BbblColors.textPrimary;
         }),
         dayBackgroundColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return BbblColors.primary;
+          if (states.contains(WidgetState.selected)) return Colors.white;
           return Colors.transparent;
         }),
-        todayForegroundColor: WidgetStateProperty.all(BbblColors.accentCyan),
-        todayBorder: const BorderSide(color: BbblColors.accentCyan),
+        todayForegroundColor: WidgetStateProperty.all(Colors.white),
+        todayBorder: const BorderSide(color: Colors.white),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           side: const BorderSide(color: BbblColors.border),
         ),
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: BbblColors.accentCyan,
+        color: Colors.white,
         linearTrackColor: BbblColors.surfaceElevated,
       ),
       scrollbarTheme: ScrollbarThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.hovered) || states.contains(WidgetState.dragged)) {
-            return BbblColors.primaryBright.withValues(alpha: 0.65);
+            return Colors.white.withValues(alpha: 0.45);
           }
           return BbblColors.border;
         }),

@@ -1,4 +1,5 @@
 import '../constants/protocol_constants.dart';
+import 'proxy_config.dart';
 
 /// Persisted user configuration for BBBL.
 class AppSettings {
@@ -11,13 +12,12 @@ class AppSettings {
     this.cloudflareWorkerName = BbblConstants.defaultWorkerName,
     this.selectedMicDeviceId = -1,
     this.selectedMicName = 'System Default Microphone',
-    this.sttLanguage = 'en-US',
-    this.sttApiKey = '',
     this.autoGameDetect = true,
     this.autoIdleEnabled = true,
     this.autoIdleMinutes = 10,
     this.notificationsEnabled = true,
     this.soundEffectsEnabled = true,
+    this.proxySettings = const ProxySettings(),
   });
 
   final String userId;
@@ -28,13 +28,12 @@ class AppSettings {
   final String cloudflareWorkerName;
   final int selectedMicDeviceId;
   final String selectedMicName;
-  final String sttLanguage; // 'en-US' or 'fa-IR'
-  final String sttApiKey; // Optional free Groq Whisper or OpenAI Whisper key
   final bool autoGameDetect;
   final bool autoIdleEnabled;
   final int autoIdleMinutes;
   final bool notificationsEnabled;
   final bool soundEffectsEnabled;
+  final ProxySettings proxySettings;
 
   bool get hasRelayUrl => relayUrl.trim().isNotEmpty;
 
@@ -48,13 +47,12 @@ class AppSettings {
     String? cloudflareWorkerName,
     int? selectedMicDeviceId,
     String? selectedMicName,
-    String? sttLanguage,
-    String? sttApiKey,
     bool? autoGameDetect,
     bool? autoIdleEnabled,
     int? autoIdleMinutes,
     bool? notificationsEnabled,
     bool? soundEffectsEnabled,
+    ProxySettings? proxySettings,
   }) {
     return AppSettings(
       userId: userId ?? this.userId,
@@ -65,13 +63,12 @@ class AppSettings {
       cloudflareWorkerName: cloudflareWorkerName ?? this.cloudflareWorkerName,
       selectedMicDeviceId: selectedMicDeviceId ?? this.selectedMicDeviceId,
       selectedMicName: selectedMicName ?? this.selectedMicName,
-      sttLanguage: sttLanguage ?? this.sttLanguage,
-      sttApiKey: sttApiKey ?? this.sttApiKey,
       autoGameDetect: autoGameDetect ?? this.autoGameDetect,
       autoIdleEnabled: autoIdleEnabled ?? this.autoIdleEnabled,
       autoIdleMinutes: autoIdleMinutes ?? this.autoIdleMinutes,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       soundEffectsEnabled: soundEffectsEnabled ?? this.soundEffectsEnabled,
+      proxySettings: proxySettings ?? this.proxySettings,
     );
   }
 }

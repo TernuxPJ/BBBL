@@ -35,7 +35,13 @@ export class BbblRoom extends DurableObject {
         body TEXT NOT NULL DEFAULT '',
         image_data TEXT,
         timestamp TEXT NOT NULL,
-        read_by TEXT NOT NULL DEFAULT '[]'
+        read_by TEXT NOT NULL DEFAULT '[]',
+        edited_at TEXT,
+        reply_to_id TEXT,
+        reply_to_sender TEXT,
+        reply_to_body TEXT,
+        reactions TEXT NOT NULL DEFAULT '{}',
+        pinned INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
@@ -51,6 +57,54 @@ export class BbblRoom extends DurableObject {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Safe forward-compatible migrations for existing SQLite Durable Object rooms
+    const migrations = [
+      'ALTER TABLE messages ADD COLUMN edited_at TEXT',
+      'ALTER TABLE messages ADD COLUMN reply_to_id TEXT',
+      'ALTER TABLE messages ADD COLUMN reply_to_sender TEXT',
+      'ALTER TABLE messages ADD COLUMN reply_to_body TEXT',
+      "ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '{}'",
+      'ALTER TABLE messages ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0',
+    ];
+    for (const stmt of migrations) {
+      try {
+        this.sql.exec(stmt);
+      } catch (_) {}
+    }
+  }
+
+  _serializeMessageRow(r) {
+    let readBy = [];
+    try {
+      readBy = JSON.parse(r.read_by || '[]');
+    } catch (_) {
+      readBy = [];
+    }
+    let reactions = {};
+    try {
+      const parsed = JSON.parse(r.reactions || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        reactions = parsed;
+      }
+    } catch (_) {
+      reactions = {};
+    }
+    return {
+      id: r.id,
+      sender_id: r.sender_id,
+      sender_name: r.sender_name,
+      body: r.body,
+      image_data: r.image_data || null,
+      timestamp: r.timestamp,
+      read_by: Array.isArray(readBy) ? readBy : [],
+      edited_at: r.edited_at || null,
+      reply_to_id: r.reply_to_id || null,
+      reply_to_sender: r.reply_to_sender || null,
+      reply_to_body: r.reply_to_body || null,
+      reactions,
+      pinned: Boolean(r.pinned),
+    };
   }
 
   _getStorageStats() {
@@ -102,23 +156,7 @@ export class BbblRoom extends DurableObject {
       .exec('SELECT * FROM messages ORDER BY timestamp DESC LIMIT ?', MAX_HISTORY_MESSAGES)
       .toArray()
       .reverse();
-    return rows.map((r) => {
-      let readBy = [];
-      try {
-        readBy = JSON.parse(r.read_by || '[]');
-      } catch (_) {
-        readBy = [];
-      }
-      return {
-        id: r.id,
-        sender_id: r.sender_id,
-        sender_name: r.sender_name,
-        body: r.body,
-        image_data: r.image_data || null,
-        timestamp: r.timestamp,
-        read_by: Array.isArray(readBy) ? readBy : [],
-      };
-    });
+    return rows.map((r) => this._serializeMessageRow(r));
   }
 
   _getAllSchedules() {
@@ -171,7 +209,6 @@ export class BbblRoom extends DurableObject {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
 
-      // WebSocket Hibernation API: zero idle duration billing on Cloudflare Free Tier
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment({
         userId: null,
@@ -215,7 +252,6 @@ export class BbblRoom extends DurableObject {
         const existingRows = this.sql.exec('SELECT * FROM peers WHERE user_id = ?', userId).toArray();
         const existing = existingRows.length > 0 ? existingRows[0] : null;
 
-        // STRICT 2-PERSON ROOM LIMIT ENFORCEMENT
         if (!existing) {
           const countRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM peers').one();
           const currentCount = Number(countRow?.cnt || 0);
@@ -283,19 +319,26 @@ export class BbblRoom extends DurableObject {
         const imageData = typeof packet.image_data === 'string' && packet.image_data.length > 0 ? packet.image_data : null;
         if (!body && !imageData) return;
 
+        const replyToId = typeof packet.reply_to_id === 'string' && packet.reply_to_id ? packet.reply_to_id : null;
+        const replyToSender = typeof packet.reply_to_sender === 'string' && packet.reply_to_sender ? packet.reply_to_sender : null;
+        const replyToBody = typeof packet.reply_to_body === 'string' && packet.reply_to_body ? packet.reply_to_body.slice(0, 160) : null;
+
         const id = crypto.randomUUID();
         const readBy = [meta.userId];
 
         this.sql.exec(
-          `INSERT INTO messages (id, sender_id, sender_name, body, image_data, timestamp, read_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, sender_id, sender_name, body, image_data, timestamp, read_by, reply_to_id, reply_to_sender, reply_to_body, reactions, pinned)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0)`,
           id,
           meta.userId,
           meta.displayName,
           body,
           imageData,
           nowIso,
-          JSON.stringify(readBy)
+          JSON.stringify(readBy),
+          replyToId,
+          replyToSender,
+          replyToBody
         );
 
         const msg = {
@@ -306,10 +349,109 @@ export class BbblRoom extends DurableObject {
           image_data: imageData,
           timestamp: nowIso,
           read_by: readBy,
+          edited_at: null,
+          reply_to_id: replyToId,
+          reply_to_sender: replyToSender,
+          reply_to_body: replyToBody,
+          reactions: {},
+          pinned: false,
         };
 
         const stats = this._getStorageStats();
         this._broadcast({ type: 'message_received', message: msg, storage_stats: stats });
+        break;
+      }
+
+      case 'edit_message': {
+        if (!meta.userId || !packet.message_id) return;
+        const msgId = String(packet.message_id);
+        const newBody = String(packet.body || '').trim();
+        if (!newBody) return;
+        const rows = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray();
+        if (rows.length === 0 || rows[0].sender_id !== meta.userId) return;
+
+        this.sql.exec('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', newBody, nowIso, msgId);
+        const updated = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray()[0];
+        if (updated) {
+          this._broadcast({
+            type: 'message_updated',
+            message: this._serializeMessageRow(updated),
+            storage_stats: this._getStorageStats(),
+          });
+        }
+        break;
+      }
+
+      case 'delete_message': {
+        if (!meta.userId || !packet.message_id) return;
+        const msgId = String(packet.message_id);
+        const rows = this.sql.exec('SELECT sender_id FROM messages WHERE id = ?', msgId).toArray();
+        if (rows.length === 0 || rows[0].sender_id !== meta.userId) return;
+
+        this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
+        this._broadcast({
+          type: 'message_deleted',
+          message_id: msgId,
+          storage_stats: this._getStorageStats(),
+        });
+        break;
+      }
+
+      case 'react_message': {
+        if (!meta.userId || !packet.message_id || !packet.emoji) return;
+        const msgId = String(packet.message_id);
+        const emoji = String(packet.emoji).trim().slice(0, 8);
+        if (!emoji) return;
+        const rows = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray();
+        if (rows.length === 0) return;
+
+        let reactions = {};
+        try {
+          const parsed = JSON.parse(rows[0].reactions || '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) reactions = parsed;
+        } catch (_) {
+          reactions = {};
+        }
+
+        const list = Array.isArray(reactions[emoji]) ? reactions[emoji].map(String) : [];
+        const idx = list.indexOf(meta.userId);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+        } else {
+          list.push(meta.userId);
+        }
+        if (list.length === 0) {
+          delete reactions[emoji];
+        } else {
+          reactions[emoji] = list;
+        }
+
+        this.sql.exec('UPDATE messages SET reactions = ? WHERE id = ?', JSON.stringify(reactions), msgId);
+        const updated = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray()[0];
+        if (updated) {
+          this._broadcast({
+            type: 'message_updated',
+            message: this._serializeMessageRow(updated),
+          });
+        }
+        break;
+      }
+
+      case 'pin_message': {
+        if (!meta.userId || !packet.message_id) return;
+        const msgId = String(packet.message_id);
+        const pinned = packet.pinned ? 1 : 0;
+        const rows = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray();
+        if (rows.length === 0) return;
+
+        this.sql.exec('UPDATE messages SET pinned = ? WHERE id = ?', pinned, msgId);
+        const updated = this.sql.exec('SELECT * FROM messages WHERE id = ?', msgId).toArray()[0];
+        if (updated) {
+          this._broadcast({
+            type: 'message_updated',
+            message: this._serializeMessageRow(updated),
+          });
+        }
         break;
       }
 
@@ -512,7 +654,6 @@ export class BbblRoom extends DurableObject {
     const meta = ws.deserializeAttachment();
     if (!meta || !meta.userId) return;
 
-    // Check if another active socket still belongs to the same user
     const remainingForUser = this.ctx
       .getWebSockets()
       .filter((s) => s !== ws && s.deserializeAttachment()?.userId === meta.userId);

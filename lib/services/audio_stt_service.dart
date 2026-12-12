@@ -2,15 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:math' as math;
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
-import 'package:http/http.dart' as http;
-import 'package:http_parser/http_parser.dart' show MediaType;
-import 'package:path_provider/path_provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-// Native Win32 winmm.dll & advapi32.dll signatures
+// Native Win32 winmm.dll WaveIn & PlaySoundW FFI bindings (100% pure Dart, zero external packages).
 typedef _WaveInGetNumDevsNative = Uint32 Function();
 typedef _WaveInGetNumDevsDart = int Function();
 
@@ -64,39 +60,38 @@ typedef _WaveInAddBufferDart = int Function(
   int cbwh,
 );
 
-typedef _WaveInSimpleNative = Uint32 Function(IntPtr hwi);
-typedef _WaveInSimpleDart = int Function(int hwi);
+typedef _WaveInStartNative = Uint32 Function(IntPtr hwi);
+typedef _WaveInStartDart = int Function(int hwi);
 
-typedef _RegGetValueWNative = Int32 Function(
-  IntPtr hkey,
-  Pointer<Utf16> lpSubKey,
-  Pointer<Utf16> lpValue,
-  Uint32 dwFlags,
-  Pointer<Uint32> pdwType,
-  Pointer<Void> pvData,
-  Pointer<Uint32> pcbData,
+typedef _WaveInStopNative = Uint32 Function(IntPtr hwi);
+typedef _WaveInStopDart = int Function(int hwi);
+
+typedef _WaveInResetNative = Uint32 Function(IntPtr hwi);
+typedef _WaveInResetDart = int Function(int hwi);
+
+typedef _WaveInUnprepareHeaderNative = Uint32 Function(
+  IntPtr hwi,
+  Pointer<Uint8> pwh,
+  Uint32 cbwh,
 );
-typedef _RegGetValueWDart = int Function(
-  int hkey,
-  Pointer<Utf16> lpSubKey,
-  Pointer<Utf16> lpValue,
-  int dwFlags,
-  Pointer<Uint32> pdwType,
-  Pointer<Void> pvData,
-  Pointer<Uint32> pcbData,
+typedef _WaveInUnprepareHeaderDart = int Function(
+  int hwi,
+  Pointer<Uint8> pwh,
+  int cbwh,
 );
 
-typedef _KeybdEventNative = Void Function(
-  Uint8 bVk,
-  Uint8 bScan,
-  Uint32 dwFlags,
-  IntPtr dwExtraInfo,
+typedef _WaveInCloseNative = Uint32 Function(IntPtr hwi);
+typedef _WaveInCloseDart = int Function(int hwi);
+
+typedef _PlaySoundWNative = Int32 Function(
+  Pointer<Void> pszSound,
+  IntPtr hmod,
+  Uint32 fdwSound,
 );
-typedef _KeybdEventDart = void Function(
-  int bVk,
-  int bScan,
-  int dwFlags,
-  int dwExtraInfo,
+typedef _PlaySoundWDart = int Function(
+  Pointer<Void> pszSound,
+  int hmod,
+  int fdwSound,
 );
 
 enum MicHealthState {
@@ -104,7 +99,6 @@ enum MicHealthState {
   noMicrophone,
   permissionDenied,
   recording,
-  transcribing,
   error,
 }
 
@@ -112,589 +106,470 @@ class AudioInputDevice {
   const AudioInputDevice({
     required this.deviceId,
     required this.name,
-    required this.channels,
   });
 
-  final int deviceId; // -1 = WAVE_MAPPER (System Default), 0..N = specific device
+  final int deviceId;
   final String name;
-  final int channels;
 }
 
-class SttResult {
-  const SttResult({
+class VoiceNoteResult {
+  const VoiceNoteResult({
     required this.success,
-    required this.transcript,
+    this.dataUri,
+    this.durationSeconds = 0,
+    this.waveform = const [],
     this.errorMessage,
   });
 
   final bool success;
-  final String transcript;
+  final String? dataUri;
+  final int durationSeconds;
+  final List<double> waveform;
   final String? errorMessage;
 }
 
-/// Complete Windows Microphone Finder, Detector, Permission Checker, PCM Recorder,
-/// and reliable 2-tier Speech-to-Text engine:
-/// 1) Groq / OpenAI Whisper (`whisper-large-v3-turbo`) when an API key is configured (flawless EN + FA).
-/// 2) Windows Native Offline `System.Speech` recognizer when no API key is configured (zero HTTP 400).
+class VoicePlaybackState {
+  const VoicePlaybackState({
+    this.playingMessageId,
+    this.progress = 0.0,
+    this.elapsedSeconds = 0,
+  });
+
+  final String? playingMessageId;
+  final double progress;
+  final int elapsedSeconds;
+
+  bool get isPlaying => playingMessageId != null;
+}
+
+/// Pure native Windows Win32 Voice Message Recorder & Player (like Discord / Telegram).
+/// Records compact 11025Hz 16-bit mono PCM WAV directly from the selected microphone
+/// and plays back received/sent voice notes from memory with live waveform progress.
 class AudioSttService {
-  static const int _sampleRate = 16000;
-  static const int _channels = 1;
+  static const int _sampleRate = 11025;
   static const int _bitsPerSample = 16;
-  static const int _bytesPerSample = _bitsPerSample ~/ 8;
-  static const int _chunkMs = 120;
-  static const int _chunkBytes = (_sampleRate * _channels * _bytesPerSample * _chunkMs) ~/ 1000;
-  static const int _bufferCount = 4;
+  static const int _channels = 1;
+  static const int _bytesPerSample = 2;
+  static const int _maxRecordSeconds = 45;
+  static const int _bufferBytes = _sampleRate * _bytesPerSample * _maxRecordSeconds;
 
-  static const int _waveMapper = 0xFFFFFFFF;
-  static const int _whdrDone = 0x00000001;
-  static const int _hkeyCurrentUser = 0x80000001;
-  static const int _rrfRtRegSz = 0x00000002;
-
-  List<AudioInputDevice> _devices = const [];
-  List<AudioInputDevice> get devices => _devices;
+  static const int _sndAsync = 0x0001;
+  static const int _sndNoDefault = 0x0002;
+  static const int _sndMemory = 0x0004;
 
   MicHealthState _health = MicHealthState.ready;
   MicHealthState get health => _health;
 
-  String _statusDetail = 'Ready';
+  String _statusDetail = 'Ready to record voice messages';
   String get statusDetail => _statusDetail;
+
+  List<AudioInputDevice> _devices = const [];
+  List<AudioInputDevice> get devices => _devices;
 
   bool _isRecording = false;
   bool get isRecording => _isRecording;
 
-  double _inputLevel = 0.0;
-  double get inputLevel => _inputLevel;
+  DateTime? _recordStartedAt;
+  final List<double> _capturedLevels = <double>[];
 
   final _levelController = StreamController<double>.broadcast();
   Stream<double> get levelStream => _levelController.stream;
 
-  final _healthController = StreamController<MicHealthState>.broadcast();
-  Stream<MicHealthState> get healthStream => _healthController.stream;
+  final _playbackController = StreamController<VoicePlaybackState>.broadcast();
+  Stream<VoicePlaybackState> get playbackStream => _playbackController.stream;
+  VoicePlaybackState _playbackState = const VoicePlaybackState();
+  VoicePlaybackState get playbackState => _playbackState;
 
-  // Active recording handles
+  // Active Win32 recording handles
   int _hWaveIn = 0;
-  Timer? _drainTimer;
-  final List<Pointer<Uint8>> _hdrPtrs = <Pointer<Uint8>>[];
-  final List<Pointer<Uint8>> _bufPtrs = <Pointer<Uint8>>[];
-  final BytesBuilder _recordedPcm = BytesBuilder(copy: false);
+  Pointer<Uint8>? _waveHdrPtr;
+  Pointer<Uint8>? _pcmBufPtr;
+  Timer? _levelPollTimer;
 
-  /// Discovers all connected Windows audio input devices & checks Windows microphone privacy permission.
+  // Active Win32 playback buffer
+  Pointer<Uint8>? _playBufPtr;
+  Timer? _playTimer;
+
   Future<List<AudioInputDevice>> refreshMicrophones() async {
-    final found = <AudioInputDevice>[
-      const AudioInputDevice(
-        deviceId: -1,
-        name: 'System Default Microphone',
-        channels: 1,
-      ),
-    ];
-
     if (!Platform.isWindows) {
-      _devices = found;
-      _setHealth(MicHealthState.ready, 'Ready');
+      _devices = const [AudioInputDevice(deviceId: -1, name: 'Default Microphone')];
+      _health = MicHealthState.ready;
+      _statusDetail = 'Ready';
       return _devices;
     }
 
-    final permitted = checkWindowsMicPermission();
-    final hardwareDevices = _enumerateWin32WaveInDevices();
-    found.addAll(hardwareDevices);
-    _devices = found;
+    final found = <AudioInputDevice>[
+      const AudioInputDevice(deviceId: -1, name: 'System Default Microphone'),
+    ];
 
-    if (!permitted) {
-      _setHealth(
-        MicHealthState.permissionDenied,
-        'Windows microphone access is disabled in Privacy Settings.',
-      );
-    } else if (hardwareDevices.isEmpty) {
-      _setHealth(
-        MicHealthState.noMicrophone,
-        'No microphone detected. Plug in a mic and click Refresh.',
-      );
-    } else {
-      _setHealth(
-        MicHealthState.ready,
-        '${hardwareDevices.length} microphone${hardwareDevices.length == 1 ? '' : 's'} ready',
-      );
-    }
-
-    return _devices;
-  }
-
-  /// Checks Windows 10/11 microphone privacy consent in HKCU Registry.
-  bool checkWindowsMicPermission() {
-    if (!Platform.isWindows) return true;
-    try {
-      final advapi32 = DynamicLibrary.open('advapi32.dll');
-      final regGetValueW =
-          advapi32.lookupFunction<_RegGetValueWNative, _RegGetValueWDart>('RegGetValueW');
-
-      final subKey =
-          r'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
-              .toNativeUtf16();
-      final valueName = 'Value'.toNativeUtf16();
-      final dataBuf = calloc<Uint16>(64);
-      final cbData = calloc<Uint32>()..value = 128;
-
-      try {
-        final status = regGetValueW(
-          _hkeyCurrentUser,
-          subKey,
-          valueName,
-          _rrfRtRegSz,
-          nullptr,
-          dataBuf.cast<Void>(),
-          cbData,
-        );
-        if (status == 0) {
-          final val = dataBuf.cast<Utf16>().toDartString().trim().toLowerCase();
-          if (val == 'deny') return false;
-        }
-      } finally {
-        calloc.free(subKey);
-        calloc.free(valueName);
-        calloc.free(dataBuf);
-        calloc.free(cbData);
-      }
-    } catch (_) {}
-    return true;
-  }
-
-  /// Triggers Windows 10/11 built-in 100% FREE Microsoft Neural Voice Typing (Win + H)
-  /// directly into the currently focused text box — supports both English and Persian (fa-IR) with zero API keys.
-  void launchWindowsVoiceTyping() {
-    if (!Platform.isWindows) return;
-    try {
-      final user32 = DynamicLibrary.open('user32.dll');
-      final keybdEvent =
-          user32.lookupFunction<_KeybdEventNative, _KeybdEventDart>('keybd_event');
-      const vkLwin = 0x5B;
-      const vkH = 0x48;
-      const keyeventfKeyup = 0x0002;
-      keybdEvent(vkLwin, 0, 0, 0);
-      keybdEvent(vkH, 0, 0, 0);
-      keybdEvent(vkH, 0, keyeventfKeyup, 0);
-      keybdEvent(vkLwin, 0, keyeventfKeyup, 0);
-    } catch (_) {}
-  }
-
-  /// Opens Windows Privacy -> Microphone settings directly so the user can grant access in 1 click.
-  Future<void> openMicrophonePrivacySettings() async {
-    final uri = Uri.parse('ms-settings:privacy-microphone');
-    try {
-      await launchUrl(uri);
-    } catch (_) {}
-  }
-
-  List<AudioInputDevice> _enumerateWin32WaveInDevices() {
-    final list = <AudioInputDevice>[];
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
       final getNumDevs =
           winmm.lookupFunction<_WaveInGetNumDevsNative, _WaveInGetNumDevsDart>('waveInGetNumDevs');
-      final getDevCapsW = winmm.lookupFunction<_WaveInGetDevCapsWNative, _WaveInGetDevCapsWDart>(
+      final getDevCaps = winmm.lookupFunction<_WaveInGetDevCapsWNative, _WaveInGetDevCapsWDart>(
         'waveInGetDevCapsW',
       );
 
       final count = getNumDevs();
-      const capsSize = 80;
+      if (count == 0) {
+        _devices = const [];
+        _health = MicHealthState.noMicrophone;
+        _statusDetail = 'No microphone detected. Plug in a microphone and click Refresh.';
+        return _devices;
+      }
+
+      const capsSize = 84;
       final capsPtr = calloc<Uint8>(capsSize);
       try {
-        for (var i = 0; i < count; i++) {
-          final mmRes = getDevCapsW(i, capsPtr, capsSize);
-          if (mmRes == 0) {
+        for (int i = 0; i < count; i++) {
+          final res = getDevCaps(i, capsPtr, capsSize);
+          if (res == 0) {
             final namePtr = Pointer<Utf16>.fromAddress(capsPtr.address + 8);
             final name = namePtr.toDartString().trim();
-            final channels = Pointer<Uint16>.fromAddress(capsPtr.address + 76).value;
-            list.add(
-              AudioInputDevice(
-                deviceId: i,
-                name: name.isEmpty ? 'Microphone #${i + 1}' : name,
-                channels: channels > 0 ? channels : 1,
-              ),
-            );
+            if (name.isNotEmpty) {
+              found.add(AudioInputDevice(deviceId: i, name: name));
+            }
           }
         }
       } finally {
         calloc.free(capsPtr);
       }
-    } catch (_) {}
-    return list;
+
+      _devices = found;
+      _health = MicHealthState.ready;
+      _statusDetail = '${count == 1 ? '1 microphone' : '$count microphones'} ready';
+    } catch (e) {
+      _health = MicHealthState.error;
+      _statusDetail = 'Audio subsystem check failed: $e';
+    }
+    return _devices;
   }
 
-  /// Starts native Win32 16kHz mono PCM capture from the selected microphone.
+  /// Opens Windows Settings -> Privacy -> Microphone directly.
+  Future<void> openMicrophonePrivacySettings() async {
+    if (!Platform.isWindows) return;
+    try {
+      await Process.start('cmd', ['/c', 'start', '', 'ms-settings:privacy-microphone'], runInShell: false);
+    } catch (_) {}
+  }
+
   Future<bool> startRecording({int deviceId = -1}) async {
     if (_isRecording) return true;
-    await refreshMicrophones();
+    stopPlayback();
 
-    if (_health == MicHealthState.permissionDenied ||
-        _health == MicHealthState.noMicrophone) {
+    if (!Platform.isWindows) {
+      _health = MicHealthState.error;
+      _statusDetail = 'Native voice recording is supported on Windows desktop.';
       return false;
     }
-    if (!Platform.isWindows) {
-      _setHealth(MicHealthState.error, 'Native Win32 mic capture is Windows-only.');
-      return false;
+
+    if (_devices.isEmpty) {
+      await refreshMicrophones();
+      if (_devices.isEmpty) return false;
     }
 
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
       final waveInOpen = winmm.lookupFunction<_WaveInOpenNative, _WaveInOpenDart>('waveInOpen');
-      final waveInPrepare =
-          winmm.lookupFunction<_WaveInPrepareHeaderNative, _WaveInPrepareHeaderDart>(
-        'waveInPrepareHeader',
-      );
+      final waveInPrepareHeader = winmm.lookupFunction<_WaveInPrepareHeaderNative,
+          _WaveInPrepareHeaderDart>('waveInPrepareHeader');
       final waveInAddBuffer =
           winmm.lookupFunction<_WaveInAddBufferNative, _WaveInAddBufferDart>('waveInAddBuffer');
-      final waveInStart =
-          winmm.lookupFunction<_WaveInSimpleNative, _WaveInSimpleDart>('waveInStart');
+      final waveInStart = winmm.lookupFunction<_WaveInStartNative, _WaveInStartDart>('waveInStart');
 
       final wfx = calloc<Uint8>(18);
-      final wfxView = wfx.asTypedList(18).buffer.asByteData();
-      wfxView.setUint16(0, 1, Endian.little);
-      wfxView.setUint16(2, _channels, Endian.little);
-      wfxView.setUint32(4, _sampleRate, Endian.little);
-      wfxView.setUint32(8, _sampleRate * _channels * _bytesPerSample, Endian.little);
-      wfxView.setUint16(12, _channels * _bytesPerSample, Endian.little);
-      wfxView.setUint16(14, _bitsPerSample, Endian.little);
-      wfxView.setUint16(16, 0, Endian.little);
+      final wfxData = ByteData.sublistView(wfx.asTypedList(18));
+      const blockAlign = _channels * (_bitsPerSample ~/ 8);
+      const avgBytesPerSec = _sampleRate * blockAlign;
+      wfxData.setUint16(0, 1, Endian.little);
+      wfxData.setUint16(2, _channels, Endian.little);
+      wfxData.setUint32(4, _sampleRate, Endian.little);
+      wfxData.setUint32(8, avgBytesPerSec, Endian.little);
+      wfxData.setUint16(12, blockAlign, Endian.little);
+      wfxData.setUint16(14, _bitsPerSample, Endian.little);
+      wfxData.setUint16(16, 0, Endian.little);
 
-      final phwi = calloc<IntPtr>();
-      final targetDev = deviceId < 0 ? _waveMapper : deviceId;
-      final openRes = waveInOpen(phwi, targetDev, wfx, 0, 0, 0);
-      final handle = phwi.value;
+      final hwiPtr = calloc<IntPtr>();
+      final uDeviceId = deviceId < 0 ? 0xFFFFFFFF : deviceId;
+      final openRes = waveInOpen(hwiPtr, uDeviceId, wfx, 0, 0, 0);
       calloc.free(wfx);
-      calloc.free(phwi);
 
-      if (openRes != 0 || handle == 0) {
-        _setHealth(
-          MicHealthState.permissionDenied,
-          'Could not open microphone (WinMM code $openRes). Check Windows Privacy settings.',
-        );
+      if (openRes != 0) {
+        calloc.free(hwiPtr);
+        if (openRes == 4 || openRes == 5 || openRes == 32) {
+          _health = MicHealthState.permissionDenied;
+          _statusDetail = 'Microphone access blocked or busy. Check Windows Mic Privacy.';
+        } else {
+          _health = MicHealthState.error;
+          _statusDetail = 'Could not open microphone (Win32 code $openRes).';
+        }
         return false;
       }
 
-      _hWaveIn = handle;
-      _recordedPcm.clear();
-      _hdrPtrs.clear();
-      _bufPtrs.clear();
+      _hWaveIn = hwiPtr.value;
+      calloc.free(hwiPtr);
 
-      const hdrSize = 48;
-      for (var i = 0; i < _bufferCount; i++) {
-        final buf = calloc<Uint8>(_chunkBytes);
-        final hdr = calloc<Uint8>(hdrSize);
-        final hdrData = hdr.asTypedList(hdrSize).buffer.asByteData();
-        hdrData.setUint64(0, buf.address, Endian.little);
-        hdrData.setUint32(8, _chunkBytes, Endian.little);
-        hdrData.setUint32(12, 0, Endian.little);
-        hdrData.setUint32(24, 0, Endian.little);
+      _pcmBufPtr = calloc<Uint8>(_bufferBytes);
+      final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
+      _waveHdrPtr = calloc<Uint8>(hdrSize);
+      final hdrBytes = _waveHdrPtr!.asTypedList(hdrSize);
+      final hdrView = ByteData.sublistView(hdrBytes);
 
-        waveInPrepare(_hWaveIn, hdr, hdrSize);
-        waveInAddBuffer(_hWaveIn, hdr, hdrSize);
-        _bufPtrs.add(buf);
-        _hdrPtrs.add(hdr);
+      if (sizeOf<IntPtr>() == 8) {
+        hdrView.setUint64(0, _pcmBufPtr!.address, Endian.little);
+        hdrView.setUint32(8, _bufferBytes, Endian.little);
+      } else {
+        hdrView.setUint32(0, _pcmBufPtr!.address, Endian.little);
+        hdrView.setUint32(4, _bufferBytes, Endian.little);
       }
 
-      final startRes = waveInStart(_hWaveIn);
-      if (startRes != 0) {
-        _cleanupWin32Capture();
-        _setHealth(MicHealthState.error, 'Failed to start recording (code $startRes).');
-        return false;
-      }
+      waveInPrepareHeader(_hWaveIn, _waveHdrPtr!, hdrSize);
+      waveInAddBuffer(_hWaveIn, _waveHdrPtr!, hdrSize);
+      waveInStart(_hWaveIn);
 
       _isRecording = true;
-      _setHealth(MicHealthState.recording, 'Listening...');
-      _drainTimer = Timer.periodic(const Duration(milliseconds: 50), (_) => _drainCompletedBuffers());
+      _recordStartedAt = DateTime.now();
+      _capturedLevels.clear();
+      _health = MicHealthState.recording;
+      _statusDetail = 'Recording voice message...';
+
+      _levelPollTimer?.cancel();
+      _levelPollTimer = Timer.periodic(const Duration(milliseconds: 90), (_) {
+        if (!_isRecording || _pcmBufPtr == null || _recordStartedAt == null) return;
+        final elapsedMs = DateTime.now().difference(_recordStartedAt!).inMilliseconds;
+        final approxOffset = ((elapsedMs * _sampleRate * _bytesPerSample) ~/ 1000)
+            .clamp(0, _bufferBytes - 512);
+        final slice = _pcmBufPtr!.asTypedList(_bufferBytes);
+        final start = max(0, approxOffset - 512);
+        double sumSq = 0;
+        int samples = 0;
+        for (int i = start; i + 1 < start + 512 && i + 1 < _bufferBytes; i += 2) {
+          int sample = slice[i] | (slice[i + 1] << 8);
+          if (sample >= 32768) sample -= 65536;
+          sumSq += sample * sample;
+          samples++;
+        }
+        final rms = samples > 0 ? sqrt(sumSq / samples) / 32768.0 : 0.0;
+        final lvl = (rms * 5.2).clamp(0.08, 1.0);
+        _capturedLevels.add(lvl);
+        _levelController.add(lvl);
+      });
+
       return true;
     } catch (e) {
-      _cleanupWin32Capture();
-      _setHealth(MicHealthState.error, 'Microphone error: $e');
+      _cleanupRecordingHandles();
+      _health = MicHealthState.error;
+      _statusDetail = 'Recording failed: $e';
       return false;
     }
   }
 
-  void _drainCompletedBuffers() {
-    if (!_isRecording || _hWaveIn == 0) return;
+  /// Stops recording and discards audio.
+  void cancelRecording() {
+    if (!_isRecording) return;
+    _isRecording = false;
+    _levelPollTimer?.cancel();
+    _levelPollTimer = null;
+    _levelController.add(0.0);
+    _cleanupRecordingHandles();
+    _health = MicHealthState.ready;
+    _statusDetail = 'Ready to record voice messages';
+  }
+
+  /// Stops recording and returns a compact base64 WAV data URI + 24-bar waveform.
+  VoiceNoteResult stopRecordingAsVoiceNote() {
+    if (!_isRecording || _hWaveIn == 0 || _waveHdrPtr == null || _pcmBufPtr == null) {
+      return const VoiceNoteResult(success: false, errorMessage: 'Not currently recording.');
+    }
+
+    _isRecording = false;
+    _levelPollTimer?.cancel();
+    _levelPollTimer = null;
+    _levelController.add(0.0);
+
+    Uint8List pcmBytes = Uint8List(0);
+    int recordedLen = 0;
+
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
-      final waveInAddBuffer =
-          winmm.lookupFunction<_WaveInAddBufferNative, _WaveInAddBufferDart>('waveInAddBuffer');
-      const hdrSize = 48;
+      final waveInStop = winmm.lookupFunction<_WaveInStopNative, _WaveInStopDart>('waveInStop');
+      final waveInReset = winmm.lookupFunction<_WaveInResetNative, _WaveInResetDart>('waveInReset');
 
-      for (var i = 0; i < _hdrPtrs.length; i++) {
-        final hdr = _hdrPtrs[i];
-        final hdrData = hdr.asTypedList(hdrSize).buffer.asByteData();
-        final flags = hdrData.getUint32(24, Endian.little);
-        if ((flags & _whdrDone) != 0) {
-          final bytesRecorded = hdrData.getUint32(12, Endian.little);
-          if (bytesRecorded > 0 && bytesRecorded <= _chunkBytes) {
-            final chunk = Uint8List.fromList(_bufPtrs[i].asTypedList(bytesRecorded));
-            _recordedPcm.add(chunk);
-            _emitLevel(chunk);
-          }
-          hdrData.setUint32(12, 0, Endian.little);
-          hdrData.setUint32(24, flags & ~_whdrDone, Endian.little);
-          waveInAddBuffer(_hWaveIn, hdr, hdrSize);
-        }
+      waveInStop(_hWaveIn);
+      waveInReset(_hWaveIn);
+
+      final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
+      final hdrView = ByteData.sublistView(_waveHdrPtr!.asTypedList(hdrSize));
+      final bytesRecordedOffset = sizeOf<IntPtr>() == 8 ? 12 : 8;
+      recordedLen = hdrView.getUint32(bytesRecordedOffset, Endian.little).clamp(0, _bufferBytes);
+      if (recordedLen > 0) {
+        pcmBytes = Uint8List.fromList(_pcmBufPtr!.asTypedList(recordedLen));
       }
-    } catch (_) {}
-  }
-
-  void _emitLevel(Uint8List pcm16) {
-    if (pcm16.length < 2) return;
-    final bd = ByteData.sublistView(pcm16);
-    var sumSq = 0.0;
-    final sampleCount = pcm16.length ~/ 2;
-    for (var i = 0; i < sampleCount; i++) {
-      final sample = bd.getInt16(i * 2, Endian.little) / 32768.0;
-      sumSq += sample * sample;
-    }
-    final rms = math.sqrt(sumSq / math.max(1, sampleCount));
-    _inputLevel = (rms * 3.8).clamp(0.0, 1.0);
-    _levelController.add(_inputLevel);
-  }
-
-  /// Stops recording and transcribes audio via Whisper (if API key provided) or Windows Native Offline STT.
-  Future<SttResult> stopAndTranscribe({
-    required String languageCode,
-    String apiKey = '',
-  }) async {
-    if (!_isRecording) {
-      return const SttResult(success: false, transcript: '', errorMessage: 'Not recording.');
+    } finally {
+      _cleanupRecordingHandles();
     }
 
-    _drainTimer?.cancel();
-    _drainTimer = null;
-    _drainCompletedBuffers();
-    _isRecording = false;
-    _inputLevel = 0.0;
-    _levelController.add(0.0);
+    _health = MicHealthState.ready;
+    _statusDetail = 'Ready to record voice messages';
 
-    _cleanupWin32Capture();
-
-    final pcmBytes = _recordedPcm.takeBytes();
-    if (pcmBytes.length < 1600) {
-      _setHealth(MicHealthState.ready, 'Ready');
-      return const SttResult(
+    if (pcmBytes.length < 2200) {
+      return const VoiceNoteResult(
         success: false,
-        transcript: '',
-        errorMessage: 'Audio was too short. Speak for at least 1 second.',
+        errorMessage: 'Voice note too short. Hold or speak a little longer.',
       );
     }
 
-    _setHealth(MicHealthState.transcribing, 'Transcribing ($languageCode)...');
-    final wavBytes = _wrapPcmAsWav(pcmBytes);
+    final durationSec = max(1, (pcmBytes.length / (_sampleRate * _bytesPerSample)).round());
+    final wavBytes = _buildWavFile(pcmBytes);
+    final dataUri = 'data:audio/wav;base64,${base64Encode(wavBytes)}';
+    final waveform = _downsampleWaveform(_capturedLevels, 24);
+
+    return VoiceNoteResult(
+      success: true,
+      dataUri: dataUri,
+      durationSeconds: durationSec,
+      waveform: waveform,
+    );
+  }
+
+  /// Plays a voice message WAV from base64 data URI via native Win32 `PlaySoundW`.
+  void togglePlayVoiceNote({
+    required String messageId,
+    required String dataUri,
+    required int durationSeconds,
+  }) {
+    if (_playbackState.playingMessageId == messageId) {
+      stopPlayback();
+      return;
+    }
+    stopPlayback();
+    if (!Platform.isWindows) return;
 
     try {
-      final trimmedKey = apiKey.trim();
-      String transcript;
-      if (trimmedKey.isNotEmpty) {
-        transcript = await _transcribeWithWhisper(wavBytes, languageCode, trimmedKey);
-      } else {
-        if (languageCode == 'fa-IR') {
-          _setHealth(MicHealthState.ready, 'Ready');
-          return const SttResult(
-            success: false,
-            transcript: '',
-            errorMessage:
-                'Windows Voice Typing (Win+H) opened for free Persian/English dictation! (Or add a free Groq key in Settings for one-tap voice status).',
-          );
-        }
-        transcript = await _transcribeWithWindowsOffline(wavBytes);
-      }
+      final comma = dataUri.indexOf(',');
+      final rawB64 = comma >= 0 ? dataUri.substring(comma + 1) : dataUri;
+      final wavBytes = base64Decode(rawB64);
+      if (wavBytes.length < 44) return;
 
-      _setHealth(MicHealthState.ready, 'Ready');
-      if (transcript.trim().isEmpty) {
-        return const SttResult(
-          success: false,
-          transcript: '',
-          errorMessage: 'No speech recognized. Try speaking closer to the microphone.',
-        );
-      }
-      return SttResult(success: true, transcript: transcript.trim());
-    } catch (e) {
-      _setHealth(MicHealthState.ready, 'Ready');
-      return SttResult(
-        success: false,
-        transcript: '',
-        errorMessage: 'Speech-to-Text failed: $e',
+      _playBufPtr = calloc<Uint8>(wavBytes.length);
+      _playBufPtr!.asTypedList(wavBytes.length).setAll(0, wavBytes);
+
+      final winmm = DynamicLibrary.open('winmm.dll');
+      final playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
+      playSoundW(_playBufPtr!.cast<Void>(), 0, _sndMemory | _sndAsync | _sndNoDefault);
+
+      final startedAt = DateTime.now();
+      final totalMs = max(1000, durationSeconds * 1000);
+      _playbackState = VoicePlaybackState(
+        playingMessageId: messageId,
+        progress: 0.02,
+        elapsedSeconds: 0,
       );
+      _playbackController.add(_playbackState);
+
+      _playTimer = Timer.periodic(const Duration(milliseconds: 80), (t) {
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        if (elapsedMs >= totalMs) {
+          stopPlayback();
+          return;
+        }
+        _playbackState = VoicePlaybackState(
+          playingMessageId: messageId,
+          progress: (elapsedMs / totalMs).clamp(0.0, 1.0),
+          elapsedSeconds: elapsedMs ~/ 1000,
+        );
+        _playbackController.add(_playbackState);
+      });
+    } catch (_) {
+      stopPlayback();
     }
   }
 
-  void cancelRecording() {
-    _drainTimer?.cancel();
-    _drainTimer = null;
-    _isRecording = false;
-    _inputLevel = 0.0;
-    _levelController.add(0.0);
-    _cleanupWin32Capture();
-    _recordedPcm.clear();
-    _setHealth(MicHealthState.ready, 'Ready');
-  }
-
-  void _cleanupWin32Capture() {
-    if (_hWaveIn != 0) {
+  void stopPlayback() {
+    _playTimer?.cancel();
+    _playTimer = null;
+    if (Platform.isWindows && _playBufPtr != null) {
       try {
         final winmm = DynamicLibrary.open('winmm.dll');
-        final waveInStop =
-            winmm.lookupFunction<_WaveInSimpleNative, _WaveInSimpleDart>('waveInStop');
-        final waveInReset =
-            winmm.lookupFunction<_WaveInSimpleNative, _WaveInSimpleDart>('waveInReset');
-        final waveInUnprepare =
-            winmm.lookupFunction<_WaveInPrepareHeaderNative, _WaveInPrepareHeaderDart>(
-          'waveInUnprepareHeader',
-        );
-        final waveInClose =
-            winmm.lookupFunction<_WaveInSimpleNative, _WaveInSimpleDart>('waveInClose');
-
-        waveInStop(_hWaveIn);
-        waveInReset(_hWaveIn);
-        for (final hdr in _hdrPtrs) {
-          waveInUnprepare(_hWaveIn, hdr, 48);
-        }
-        waveInClose(_hWaveIn);
+        final playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
+        playSoundW(nullptr, 0, 0);
       } catch (_) {}
-      _hWaveIn = 0;
+      calloc.free(_playBufPtr!);
+      _playBufPtr = null;
     }
-    for (final hdr in _hdrPtrs) {
-      calloc.free(hdr);
+    if (_playbackState.isPlaying) {
+      _playbackState = const VoicePlaybackState();
+      _playbackController.add(_playbackState);
     }
-    for (final buf in _bufPtrs) {
-      calloc.free(buf);
-    }
-    _hdrPtrs.clear();
-    _bufPtrs.clear();
   }
 
-  Uint8List _wrapPcmAsWav(Uint8List pcm) {
-    final header = ByteData(44);
-    final dataSize = pcm.length;
-    const byteRate = _sampleRate * _channels * _bytesPerSample;
-
-    header.setUint32(0, 0x52494646, Endian.big);
-    header.setUint32(4, 36 + dataSize, Endian.little);
-    header.setUint32(8, 0x57415645, Endian.big);
-    header.setUint32(12, 0x666D7420, Endian.big);
-    header.setUint32(16, 16, Endian.little);
-    header.setUint16(20, 1, Endian.little);
-    header.setUint16(22, _channels, Endian.little);
-    header.setUint32(24, _sampleRate, Endian.little);
-    header.setUint32(28, byteRate, Endian.little);
-    header.setUint16(32, _channels * _bytesPerSample, Endian.little);
-    header.setUint16(34, _bitsPerSample, Endian.little);
-    header.setUint32(36, 0x64617461, Endian.big);
-    header.setUint32(40, dataSize, Endian.little);
-
-    final out = Uint8List(44 + dataSize);
-    out.setRange(0, 44, header.buffer.asUint8List());
-    out.setRange(44, 44 + dataSize, pcm);
+  List<double> _downsampleWaveform(List<double> src, int targetBars) {
+    if (src.isEmpty) {
+      return List<double>.filled(targetBars, 0.35);
+    }
+    final out = <double>[];
+    for (int i = 0; i < targetBars; i++) {
+      final start = (i * src.length) ~/ targetBars;
+      final end = max(start + 1, ((i + 1) * src.length) ~/ targetBars);
+      double peak = 0.15;
+      for (int j = start; j < end && j < src.length; j++) {
+        if (src[j] > peak) peak = src[j];
+      }
+      out.add(peak.clamp(0.15, 1.0));
+    }
     return out;
   }
 
-  /// Transcribes WAV audio using Groq (`gsk_...`, whisper-large-v3-turbo) or OpenAI Whisper (`sk-...`).
-  Future<String> _transcribeWithWhisper(
-    Uint8List wavBytes,
-    String lang,
-    String apiKey,
-  ) async {
-    final isGroq = apiKey.startsWith('gsk_');
-    final endpoint = isGroq
-        ? Uri.parse('https://api.groq.com/openai/v1/audio/transcriptions')
-        : Uri.parse('https://api.openai.com/v1/audio/transcriptions');
-    final model = isGroq ? 'whisper-large-v3-turbo' : 'whisper-1';
-    final isoLang = lang == 'fa-IR' ? 'fa' : 'en';
-
-    final req = http.MultipartRequest('POST', endpoint);
-    req.headers['Authorization'] = 'Bearer $apiKey';
-    req.fields['model'] = model;
-    req.fields['language'] = isoLang;
-    req.fields['response_format'] = 'json';
-    req.files.add(
-      http.MultipartFile.fromBytes(
-        'file',
-        wavBytes,
-        filename: 'bbbl_voice.wav',
-        contentType: MediaType('audio', 'wav'),
-      ),
-    );
-
-    final streamed = await req.send().timeout(const Duration(seconds: 25));
-    final res = await http.Response.fromStream(streamed);
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Whisper API HTTP ${res.statusCode}');
-    }
-    final decoded = jsonDecode(res.body);
-    if (decoded is Map<String, dynamic> && decoded['text'] != null) {
-      return decoded['text'].toString().trim();
-    }
-    return '';
+  Uint8List _buildWavFile(Uint8List pcm) {
+    final totalSize = 44 + pcm.length;
+    final out = Uint8List(totalSize);
+    final bd = ByteData.sublistView(out);
+    out.setRange(0, 4, ascii.encode('RIFF'));
+    bd.setUint32(4, 36 + pcm.length, Endian.little);
+    out.setRange(8, 12, ascii.encode('WAVE'));
+    out.setRange(12, 16, ascii.encode('fmt '));
+    bd.setUint32(16, 16, Endian.little);
+    bd.setUint16(20, 1, Endian.little);
+    bd.setUint16(22, _channels, Endian.little);
+    bd.setUint32(24, _sampleRate, Endian.little);
+    bd.setUint32(28, _sampleRate * _channels * _bytesPerSample, Endian.little);
+    bd.setUint16(32, _channels * _bytesPerSample, Endian.little);
+    bd.setUint16(34, _bitsPerSample, Endian.little);
+    out.setRange(36, 40, ascii.encode('data'));
+    bd.setUint32(40, pcm.length, Endian.little);
+    out.setRange(44, totalSize, pcm);
+    return out;
   }
 
-  /// Offline zero-key Windows Speech Recognition via built-in `System.Speech` on the temp WAV file.
-  Future<String> _transcribeWithWindowsOffline(Uint8List wavBytes) async {
-    if (!Platform.isWindows) return '';
-    final tmpDir = await getTemporaryDirectory();
-    final wavFile = File('${tmpDir.path}\\bbbl_stt_${DateTime.now().millisecondsSinceEpoch}.wav');
-    await wavFile.writeAsBytes(wavBytes, flush: true);
-
-    try {
-      final safePath = wavFile.path.replaceAll("'", "''");
-      final psScript = '''
-Add-Type -AssemblyName System.Speech
-\$r = New-Object System.Speech.Recognition.SpeechRecognitionEngine
-\$r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-\$r.SetInputToWaveFile('$safePath')
-\$out = @()
-while (\$true) {
-  \$res = \$r.Recognize()
-  if (\$null -eq \$res) { break }
-  if (\$res.Text) { \$out += \$res.Text }
-}
-\$r.Dispose()
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Write-Output (\$out -join ' ')
-''';
-      final encoded = base64Encode(utf8.encode(psScript));
-      // Use UTF-16LE encoding required by powershell -EncodedCommand
-      final utf16Bytes = BytesBuilder();
-      for (final codeUnit in psScript.codeUnits) {
-        utf16Bytes.addByte(codeUnit & 0xFF);
-        utf16Bytes.addByte((codeUnit >> 8) & 0xFF);
-      }
-      final encodedUtf16 = base64Encode(utf16Bytes.toBytes());
-      assert(encoded.isNotEmpty);
-
-      final proc = await Process.run(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-EncodedCommand',
-          encodedUtf16,
-        ],
-        runInShell: false,
-      ).timeout(const Duration(seconds: 20));
-
-      if (proc.exitCode == 0) {
-        return proc.stdout.toString().trim();
-      }
-      return '';
-    } finally {
+  void _cleanupRecordingHandles() {
+    if (_hWaveIn != 0) {
       try {
-        if (await wavFile.exists()) await wavFile.delete();
+        final winmm = DynamicLibrary.open('winmm.dll');
+        final unprep = winmm.lookupFunction<_WaveInUnprepareHeaderNative,
+            _WaveInUnprepareHeaderDart>('waveInUnprepareHeader');
+        final close = winmm.lookupFunction<_WaveInCloseNative, _WaveInCloseDart>('waveInClose');
+        if (_waveHdrPtr != null) {
+          final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
+          unprep(_hWaveIn, _waveHdrPtr!, hdrSize);
+        }
+        close(_hWaveIn);
       } catch (_) {}
+      _hWaveIn = 0;
+    }
+    if (_waveHdrPtr != null) {
+      calloc.free(_waveHdrPtr!);
+      _waveHdrPtr = null;
+    }
+    if (_pcmBufPtr != null) {
+      calloc.free(_pcmBufPtr!);
+      _pcmBufPtr = null;
     }
   }
 
-  void _setHealth(MicHealthState state, String detail) {
-    _health = state;
-    _statusDetail = detail;
-    _healthController.add(state);
-  }
-
-  Future<void> dispose() async {
+  void dispose() {
     cancelRecording();
-    await _levelController.close();
-    await _healthController.close();
+    stopPlayback();
+    _levelController.close();
+    _playbackController.close();
   }
 }

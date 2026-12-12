@@ -38,7 +38,7 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "BBBL" "\0"
-            VALUE "FileDescription", "BBBL — Private 2-Person Desktop Chat" "\0"
+            VALUE "FileDescription", "BBBL - Private Desktop Chat" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "BBBL" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 BBBL. All rights reserved." "\0"

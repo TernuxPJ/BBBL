@@ -1,29 +1,28 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'core/app_controller.dart';
+import 'core/models/user_presence.dart';
 import 'core/theme/bbbl_theme.dart';
+import 'core/utils/formatters.dart';
 import 'features/chat/chat_panel.dart';
 import 'features/presence/presence_sidebar.dart';
 import 'features/schedules/schedules_drawer.dart';
+import 'features/proxy/proxy_settings_dialog.dart';
 import 'features/settings/settings_modal.dart';
-import 'services/win32_desktop_helper.dart';
+import 'services/native_overlay_service.dart';
+import 'services/ws_service.dart';
 import 'widgets/bbbl_glass.dart';
 import 'widgets/bbbl_toast.dart';
 import 'widgets/close_action_dialog.dart';
 import 'widgets/custom_title_bar.dart';
-import 'widgets/tray_popover.dart';
 
-enum _ShellMode {
-  fullApp,
-  trayPopover,
-  desktopToast,
-}
-
-/// Root BBBL MaterialApp with custom titlebar, OryvexVPN-style close modal & taskbar tray popover,
-/// and Telegram Desktop-style floating desktop notifications (zero default Windows toasts).
+/// Root BBBL MaterialApp with custom titlebar, OryvexVPN-style close modal,
+/// independent native Win32 taskbar tray popover (never touches/closes the main window),
+/// and independent native Win32 Telegram Desktop-style floating notifications.
 class BbblApp extends StatefulWidget {
   const BbblApp({super.key, required this.controller});
 
@@ -82,18 +81,9 @@ class _BbblHomeShell extends StatefulWidget {
 
 class _BbblHomeShellState extends State<_BbblHomeShell>
     with WindowListener, TrayListener {
-  _ShellMode _mode = _ShellMode.fullApp;
-  bool _isHiddenInTray = false;
-  bool _wasMaximized = false;
   bool _closeDialogOpen = false;
-  bool _windowBusy = false;
-  DateTime? _popoverOpenedAt;
-  int? _lastHandledToastId;
-  Timer? _hideToastTimer;
-
-  static const Size _fullSize = Size(1160, 740);
-  static const Size _popoverSize = Size(312, 424);
-  static const Size _desktopToastSize = Size(364, 108);
+  bool _isQuitting = false;
+  int? _lastNativeToastId;
 
   @override
   void initState() {
@@ -103,7 +93,81 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
       windowManager.addListener(this);
       trayManager.addListener(this);
       _initSystemTray();
+      _bindNativeOverlays();
     }
+  }
+
+  void _bindNativeOverlays() {
+    NativeOverlayService.setActionHandler(
+      onToastClicked: () {
+        widget.controller.dismissToast();
+        _restoreFullWindow();
+      },
+      onTrayAction: (action) async {
+        final c = widget.controller;
+        switch (action) {
+          case 'show_app':
+            await _restoreFullWindow();
+            break;
+          case 'quit_app':
+            Future.microtask(_quitCompletely);
+            break;
+          case 'primary_action':
+            if (c.connectionState == WsConnectionState.connected) {
+              c.sendNudge('Hey! Are you around?');
+            } else {
+              c.connectRelay();
+            }
+            break;
+          case 'toggle_game_detect':
+            await c.updateSettings(
+              c.settings.copyWith(autoGameDetect: !c.settings.autoGameDetect),
+            );
+            _syncNativeTrayState();
+            break;
+          case 'toggle_notifications':
+            await c.updateSettings(
+              c.settings.copyWith(
+                notificationsEnabled: !c.settings.notificationsEnabled,
+              ),
+            );
+            _syncNativeTrayState();
+            break;
+          case 'cycle_status':
+            _cycleStatus();
+            _syncNativeTrayState();
+            break;
+          case 'copy_room':
+            await Clipboard.setData(ClipboardData(text: c.settings.roomCode));
+            c.showToast(
+              title: 'Room Code Copied',
+              message: 'Copied ${c.settings.roomCode} to clipboard.',
+            );
+            break;
+          case 'test_toast':
+            c.playTestChime();
+            break;
+        }
+      },
+    );
+  }
+
+  void _cycleStatus() {
+    const order = <PresenceStatus>[
+      PresenceStatus.online,
+      PresenceStatus.busy,
+      PresenceStatus.afk,
+      PresenceStatus.out,
+    ];
+    final cur = widget.controller.selfPresence;
+    final idx = order.indexOf(cur.status);
+    final next = order[(idx + 1) % order.length];
+    widget.controller.updatePresence(
+      status: next,
+      location: next == PresenceStatus.online ? 'At Desk' : cur.location,
+      customNote: cur.customNote,
+      returnAt: next == PresenceStatus.online ? null : cur.returnAt,
+    );
   }
 
   Future<void> _initSystemTray() async {
@@ -113,13 +177,12 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
             ? 'assets/branding/bbbl_tray.ico'
             : 'assets/branding/bbbl_logo.png',
       );
-      await trayManager.setToolTip('BBBL — Private Desktop Chat');
+      await trayManager.setToolTip('BBBL');
     } catch (_) {}
   }
 
   @override
   void dispose() {
-    _hideToastTimer?.cancel();
     widget.controller.removeListener(_onControllerUpdated);
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       windowManager.removeListener(this);
@@ -128,205 +191,102 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     super.dispose();
   }
 
-  /// Watches for incoming Telegram-style notifications while BBBL is hidden in the tray
-  /// or minimized, and pops up BBBL's own floating borderless desktop notification card.
   void _onControllerUpdated() {
+    if (!Platform.isWindows) return;
+
+    // 1. Live-refresh the native tray popover if it's open
+    _syncNativeTrayState();
+
+    // 2. Always show independent Telegram Desktop-style native floating notification
+    //    (works identically whether BBBL is open, minimized, or hidden in the system tray!)
     final toast = widget.controller.activeToast;
-
-    if (toast != null && toast.id != _lastHandledToastId) {
-      _lastHandledToastId = toast.id;
-      _maybeShowFloatingDesktopToast();
-    } else if (toast == null && _mode == _ShellMode.desktopToast) {
-      _hideToastTimer?.cancel();
-      _hideToastTimer = Timer(const Duration(milliseconds: 240), () {
-        if (mounted &&
-            _mode == _ShellMode.desktopToast &&
-            widget.controller.activeToast == null) {
-          _hideToTray();
-        }
-      });
+    if (toast != null && toast.id != _lastNativeToastId) {
+      _lastNativeToastId = toast.id;
+      NativeOverlayService.showDesktopToast(
+        title: toast.title,
+        body: toast.message,
+        timeText: BbblFormatters.formatMessageTime(toast.timestamp),
+        isError: toast.isError,
+      );
     }
   }
 
-  Future<void> _maybeShowFloatingDesktopToast() async {
-    if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) return;
-    if (_mode == _ShellMode.trayPopover) return;
-
-    final visible = await windowManager.isVisible();
-    final minimized = await windowManager.isMinimized();
-
-    // Only switch to standalone floating desktop toast if the main app is hidden or minimized
-    if (!visible || minimized || _isHiddenInTray || _mode == _ShellMode.desktopToast) {
-      await _showFloatingDesktopToast();
+  String _traySubtitle() {
+    final c = widget.controller;
+    final friend = c.friendPresence;
+    if (friend != null) {
+      return '${friend.displayName} · ${friend.status.label}';
     }
+    return 'Room ${c.settings.roomCode} · Waiting';
   }
 
-  Future<void> _showFloatingDesktopToast() async {
-    if (_windowBusy) return;
-    _windowBusy = true;
-    try {
-      _hideToastTimer?.cancel();
-      if (await windowManager.isMinimized()) {
-        await windowManager.restore();
-      }
-      if (await windowManager.isMaximized()) {
-        _wasMaximized = true;
-        await windowManager.unmaximize();
-      }
-      if (mounted) {
-        setState(() {
-          _mode = _ShellMode.desktopToast;
-          _isHiddenInTray = false;
-        });
-      }
-      await windowManager.setSkipTaskbar(true);
-      await windowManager.setAlwaysOnTop(true);
-      await windowManager.setResizable(false);
-      await windowManager.setMinimumSize(_desktopToastSize);
-      await windowManager.setMaximumSize(_desktopToastSize);
-      await windowManager.setSize(_desktopToastSize);
-      final pos = Win32DesktopHelper.getBottomRightToastPosition(_desktopToastSize);
-      await windowManager.setPosition(pos);
-      await windowManager.show(inactive: true);
-    } catch (_) {
-    } finally {
-      _windowBusy = false;
-    }
+  void _syncNativeTrayState() {
+    final c = widget.controller;
+    NativeOverlayService.updateTrayPopover(
+      connected: c.connectionState == WsConnectionState.connected,
+      subtitle: _traySubtitle(),
+      statusLabel: c.selfPresence.status.label,
+      roomCode: c.settings.roomCode,
+      autoGameDetect: c.settings.autoGameDetect,
+      notificationsEnabled: c.settings.notificationsEnabled,
+    );
   }
 
   @override
   Future<void> onWindowClose() async {
-    if (_mode == _ShellMode.trayPopover || _mode == _ShellMode.desktopToast) {
-      await _hideToTray();
-      return;
-    }
     await _handleCloseRequest();
   }
 
   @override
-  Future<void> onWindowBlur() async {
-    // Auto-dismiss compact OryvexVPN-style tray popover when user clicks elsewhere on desktop.
-    // Guard against the initial 450ms focus handshake when clicking the Windows tray icon.
-    if (_mode == _ShellMode.trayPopover) {
-      final openedAt = _popoverOpenedAt;
-      if (openedAt != null &&
-          DateTime.now().difference(openedAt) < const Duration(milliseconds: 450)) {
-        return;
-      }
-      await _hideToTray();
-    }
-  }
-
-  @override
   Future<void> onTrayIconMouseDown() async {
-    await _toggleTrayPopover();
+    await _toggleNativeTrayPopover();
   }
 
   @override
   Future<void> onTrayIconRightMouseDown() async {
-    // Always open BBBL's custom OryvexVPN-style popover instead of Windows' default grey menu
-    await _toggleTrayPopover();
+    await _toggleNativeTrayPopover();
   }
 
-  Future<void> _toggleTrayPopover() async {
-    if (_windowBusy) return;
-    final visible = await windowManager.isVisible();
-    if (visible && _mode == _ShellMode.trayPopover) {
-      await _hideToTray();
-      return;
-    }
-    await _showTrayPopover();
-  }
-
-  Future<void> _showTrayPopover() async {
-    if (_windowBusy) return;
-    _windowBusy = true;
-    try {
-      _hideToastTimer?.cancel();
-      if (await windowManager.isMinimized()) {
-        await windowManager.restore();
-      }
-      if (await windowManager.isMaximized()) {
-        _wasMaximized = true;
-        await windowManager.unmaximize();
-      }
-      _popoverOpenedAt = DateTime.now();
-      if (mounted) {
-        setState(() {
-          _mode = _ShellMode.trayPopover;
-          _isHiddenInTray = false;
-        });
-      }
-      await windowManager.setSkipTaskbar(true);
-      await windowManager.setAlwaysOnTop(true);
-      await windowManager.setResizable(false);
-      await windowManager.setMinimumSize(_popoverSize);
-      await windowManager.setMaximumSize(_popoverSize);
-      await windowManager.setSize(_popoverSize);
-      final pos = Win32DesktopHelper.getTrayPopoverPosition(_popoverSize);
-      await windowManager.setPosition(pos);
-      await windowManager.show();
-      await windowManager.focus();
-    } catch (_) {
-    } finally {
-      _windowBusy = false;
-    }
+  Future<void> _toggleNativeTrayPopover() async {
+    final c = widget.controller;
+    await NativeOverlayService.toggleTrayPopover(
+      connected: c.connectionState == WsConnectionState.connected,
+      subtitle: _traySubtitle(),
+      statusLabel: c.selfPresence.status.label,
+      roomCode: c.settings.roomCode,
+      autoGameDetect: c.settings.autoGameDetect,
+      notificationsEnabled: c.settings.notificationsEnabled,
+    );
   }
 
   Future<void> _hideToTray() async {
-    if (_windowBusy) return;
-    _windowBusy = true;
-    try {
-      _hideToastTimer?.cancel();
-      if (mounted) {
-        setState(() {
-          _mode = _ShellMode.fullApp;
-          _isHiddenInTray = true;
-        });
-      }
-      await windowManager.setAlwaysOnTop(false);
-      await windowManager.hide();
-      await windowManager.setSkipTaskbar(true);
-    } catch (_) {
-    } finally {
-      _windowBusy = false;
-    }
+    await windowManager.hide();
+    await windowManager.setSkipTaskbar(true);
   }
 
   Future<void> _restoreFullWindow() async {
-    if (_windowBusy) return;
-    _windowBusy = true;
-    try {
-      _hideToastTimer?.cancel();
-      if (mounted) {
-        setState(() {
-          _mode = _ShellMode.fullApp;
-          _isHiddenInTray = false;
-        });
-      }
-      await windowManager.setAlwaysOnTop(false);
-      await windowManager.setSkipTaskbar(false);
-      await windowManager.setResizable(true);
-      await windowManager.setMinimumSize(const Size(880, 600));
-      await windowManager.setMaximumSize(const Size(10000, 10000));
-      await windowManager.setSize(_fullSize);
-      await windowManager.center();
-      await windowManager.show();
-      if (_wasMaximized) {
-        _wasMaximized = false;
-        await windowManager.maximize();
-      }
-      await windowManager.focus();
-    } catch (_) {
-    } finally {
-      _windowBusy = false;
+    await windowManager.setSkipTaskbar(false);
+    if (await windowManager.isMinimized()) {
+      await windowManager.restore();
     }
+    await windowManager.show();
+    await windowManager.focus();
   }
 
   Future<void> _quitCompletely() async {
-    await trayManager.destroy();
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+    if (_isQuitting) return;
+    _isQuitting = true;
+    try {
+      unawaited(NativeOverlayService.hideTrayPopover());
+      unawaited(NativeOverlayService.hideDesktopToast());
+      await trayManager
+          .destroy()
+          .timeout(const Duration(milliseconds: 200), onTimeout: () {});
+    } catch (_) {}
+    try {
+      widget.controller.dispose();
+    } catch (_) {}
+    exit(0);
   }
 
   Future<void> _handleCloseRequest() async {
@@ -362,113 +322,84 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   Widget build(BuildContext context) {
     final c = widget.controller;
 
-    // 1. OryvexVPN-style custom taskbar tray popover
-    if (_mode == _ShellMode.trayPopover) {
-      return BbblTrayPopover(
-        key: const ValueKey('tray_popover'),
-        controller: c,
-        onShowApp: _restoreFullWindow,
-        onQuitApp: _quitCompletely,
-      );
-    }
-
-    // 2. Telegram Desktop-style standalone floating bottom-right notification
-    if (_mode == _ShellMode.desktopToast) {
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Padding(
-          padding: const EdgeInsets.all(2),
-          child: BbblToast(
-            notice: c.activeToast,
-            isFloatingDesktop: true,
-            onTap: () {
-              c.dismissToast();
-              _restoreFullWindow();
-            },
-            onDismiss: () {
-              c.dismissToast();
-              _hideToTray();
-            },
-          ),
-        ),
-      );
-    }
-
-    // 3. Full BBBL Desktop Window (Tier 1 Liquid Glass Ambient Canvas)
     return Scaffold(
       backgroundColor: BbblColors.bg,
       body: BbblAmbientCanvas(
         child: Column(
-        children: [
-          // Custom frameless Obsidian TitleBar with custom Min / Max / Close controls
-          CustomTitleBar(
-            controller: c,
-            onRequestClose: _handleCloseRequest,
-          ),
-          Expanded(
-            child: !c.initialized
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: Image.asset(
-                            'assets/branding/bbbl_logo.png',
-                            width: 64,
-                            height: 64,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.4,
-                            color: BbblColors.accentCyan,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : Stack(
-                    children: [
-                      Row(
+          children: [
+            // Custom frameless Obsidian TitleBar with custom Min / Max / Close controls
+            CustomTitleBar(
+              controller: c,
+              onRequestClose: _handleCloseRequest,
+            ),
+            Expanded(
+              child: !c.initialized
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          PresenceSidebar(
-                            controller: c,
-                            onOpenSettings: () => _openAnimatedDialog(
-                              SettingsModal(controller: c),
-                            ),
-                            onOpenSchedules: () => _openAnimatedDialog(
-                              SchedulesDrawer(controller: c),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: Image.asset(
+                              'assets/branding/bbbl_logo.png',
+                              width: 64,
+                              height: 64,
                             ),
                           ),
-                          Expanded(
-                            child: ChatPanel(
-                              controller: c,
-                              onOpenSettings: () => _openAnimatedDialog(
-                                SettingsModal(controller: c),
-                              ),
+                          const SizedBox(height: 16),
+                          const SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.4,
+                              color: BbblColors.accentCyan,
                             ),
                           ),
                         ],
                       ),
-
-                      // Telegram Desktop-style bottom-right animated notification toast
-                      Positioned(
-                        bottom: 18,
-                        right: 18,
-                        child: BbblToast(
-                          notice: c.activeToast,
-                          onDismiss: c.dismissToast,
+                    )
+                  : Stack(
+                      children: [
+                        Row(
+                          children: [
+                            PresenceSidebar(
+                              controller: c,
+                              onOpenSettings: () => _openAnimatedDialog(
+                                SettingsModal(controller: c),
+                              ),
+                              onOpenSchedules: () => _openAnimatedDialog(
+                                SchedulesDrawer(controller: c),
+                              ),
+                            ),
+                            Expanded(
+                              child: ChatPanel(
+                                controller: c,
+                                onOpenSettings: () => _openAnimatedDialog(
+                                  SettingsModal(controller: c),
+                                ),
+                                onOpenProxy: () => _openAnimatedDialog(
+                                  ProxySettingsDialog(controller: c),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
-          ),
-        ],
-      ),
+
+                        // Non-Windows fallback inline toast (Windows uses independent native Win32 desktop toast)
+                        if (!Platform.isWindows)
+                          Positioned(
+                            bottom: 18,
+                            right: 18,
+                            child: BbblToast(
+                              notice: c.activeToast,
+                              onDismiss: c.dismissToast,
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

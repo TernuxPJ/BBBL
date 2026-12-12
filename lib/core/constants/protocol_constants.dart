@@ -1,9 +1,11 @@
+import 'app_version.dart';
+
 /// Protocol constants, limits, and default configuration values for BBBL.
 class BbblConstants {
   BbblConstants._();
 
   static const String appName = 'BBBL';
-  static const String appVersion = '1.0.0';
+  static const String appVersion = BbblVersion.version;
   static const String defaultRoomCode = 'BBBL-01';
   static const String defaultWorkerName = 'bbbl-relay';
   static const int maxUsersPerRoom = 2;
@@ -20,6 +22,10 @@ class BbblConstants {
   // Client -> Server packet types
   static const String pktJoin = 'join';
   static const String pktSendMessage = 'send_message';
+  static const String pktEditMessage = 'edit_message';
+  static const String pktDeleteMessage = 'delete_message';
+  static const String pktReactMessage = 'react_message';
+  static const String pktPinMessage = 'pin_message';
   static const String pktMarkRead = 'mark_read';
   static const String pktTyping = 'typing';
   static const String pktUpdatePresence = 'update_presence';
@@ -34,6 +40,8 @@ class BbblConstants {
   static const String srvRoomSnapshot = 'room_snapshot';
   static const String srvPresenceChanged = 'presence_changed';
   static const String srvMessageReceived = 'message_received';
+  static const String srvMessageUpdated = 'message_updated';
+  static const String srvMessageDeleted = 'message_deleted';
   static const String srvMessagesRead = 'messages_read';
   static const String srvPeerTyping = 'peer_typing';
   static const String srvScheduleUpserted = 'schedule_upserted';
@@ -60,5 +68,14 @@ class BbblConstants {
     'Jump in voice / game?',
     'Check your chat!',
     'Quick question for you',
+  ];
+
+  static const List<String> quickReactions = <String>[
+    '👍',
+    '❤️',
+    '😂',
+    '🔥',
+    '😮',
+    '😢',
   ];
 }

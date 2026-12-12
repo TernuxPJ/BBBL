@@ -4,6 +4,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <memory>
+#include "bbbl_native_overlay.h"
 #include "win32_window.h"
 
 class FlutterWindow : public Win32Window {
@@ -19,6 +20,7 @@ class FlutterWindow : public Win32Window {
  private:
   flutter::DartProject project_;
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<BbblNativeOverlay> native_overlay_;
 };
 
 #endif

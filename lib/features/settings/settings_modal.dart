@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../core/app_controller.dart';
+import '../../core/constants/app_version.dart';
+import '../proxy/proxy_settings_dialog.dart';
 import '../../core/theme/bbbl_theme.dart';
 import '../../core/utils/image_compressor.dart';
 import '../../services/audio_stt_service.dart';
@@ -32,12 +34,10 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   late final TextEditingController _relayUrlCtrl;
   late final TextEditingController _workerNameCtrl;
   final TextEditingController _cfTokenCtrl = TextEditingController();
-  late final TextEditingController _sttKeyCtrl;
 
   String? _avatarData;
   late int _selectedMicId;
   late String _selectedMicName;
-  late String _sttLanguage;
   late bool _autoGameDetect;
   late bool _autoIdleEnabled;
   late bool _notificationsEnabled;
@@ -60,11 +60,9 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     _roomCtrl = TextEditingController(text: s.roomCode);
     _relayUrlCtrl = TextEditingController(text: s.relayUrl);
     _workerNameCtrl = TextEditingController(text: s.cloudflareWorkerName);
-    _sttKeyCtrl = TextEditingController(text: s.sttApiKey);
     _avatarData = s.avatarData;
     _selectedMicId = s.selectedMicDeviceId;
     _selectedMicName = s.selectedMicName;
-    _sttLanguage = s.sttLanguage;
     _autoGameDetect = s.autoGameDetect;
     _autoIdleEnabled = s.autoIdleEnabled;
     _notificationsEnabled = s.notificationsEnabled;
@@ -84,7 +82,6 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     _relayUrlCtrl.dispose();
     _workerNameCtrl.dispose();
     _cfTokenCtrl.dispose();
-    _sttKeyCtrl.dispose();
     super.dispose();
   }
 
@@ -113,8 +110,6 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       clearAvatar: _avatarData == null,
       selectedMicDeviceId: _selectedMicId,
       selectedMicName: _selectedMicName,
-      sttLanguage: _sttLanguage,
-      sttApiKey: _sttKeyCtrl.text.trim(),
       autoGameDetect: _autoGameDetect,
       autoIdleEnabled: _autoIdleEnabled,
       notificationsEnabled: _notificationsEnabled,
@@ -270,7 +265,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
               child: Row(
                 children: [
                   Text(
-                    'BBBL v2.0.2 • Liquid Glass Edition',
+                    'BBBL v${BbblVersion.version} • Pure Flutter Desktop',
                     style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
                   ),
                   const Spacer(),
@@ -443,6 +438,21 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
             ),
           ),
         ],
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: () {
+              showBbblAnimatedDialog<void>(
+                context: context,
+                barrierLabel: 'Proxy settings',
+                builder: (_) => ProxySettingsDialog(controller: widget.controller),
+              );
+            },
+            icon: const BbblIcon('shield', size: 15, color: BbblColors.textPrimary),
+            label: const Text('Proxy Settings (SOCKS5 / HTTP / MTProto)'),
+          ),
+        ),
         const SizedBox(height: 20),
         Container(
           padding: const EdgeInsets.all(15),
@@ -502,9 +512,9 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                     ? const SizedBox(
                         width: 14,
                         height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: BbblColors.bg),
                       )
-                    : const BbblIcon('cloud', size: 15, color: Colors.white),
+                    : const BbblIcon('cloud', size: 15, color: BbblColors.bg),
                 label: Text(_deploying ? 'Deploying SQLite Worker...' : 'Deploy Relay Now'),
               ),
               if (_deployLogs.isNotEmpty) ...[
@@ -647,38 +657,16 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
         ),
         const SizedBox(height: 16),
 
-        // Speech-to-Text Language Selector (EN / FA)
-        DropdownButtonFormField<String>(
-          initialValue: _sttLanguage == 'fa-IR' ? 'fa-IR' : 'en-US',
-          dropdownColor: BbblColors.surfaceElevated,
-          iconEnabledColor: BbblColors.textSecondary,
-          style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
-          decoration: const InputDecoration(
-            labelText: 'Speech-to-Text Language (Chat Dictation & Voice Status)',
+        Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: BbblColors.bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: BbblColors.borderSubtle),
           ),
-          items: const [
-            DropdownMenuItem(
-              value: 'en-US',
-              child: Text('English (en-US)', style: TextStyle(color: BbblColors.textPrimary)),
-            ),
-            DropdownMenuItem(
-              value: 'fa-IR',
-              child: Text('Persian / فارسی (fa-IR)', style: TextStyle(color: BbblColors.textPrimary)),
-            ),
-          ],
-          onChanged: (val) {
-            if (val != null) setState(() => _sttLanguage = val);
-          },
-        ),
-        const SizedBox(height: 16),
-
-        // Optional Whisper API Key (Groq free tier gsk_... or OpenAI sk-...) for EN + FA STT
-        TextField(
-          controller: _sttKeyCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Whisper API Key (Optional — Free Groq gsk_... for EN & فارسی)',
-            hintText: 'Leave blank for offline Windows English STT',
+          child: const Text(
+            'Voice Messages: Click the microphone button in chat to record and send native WAV voice messages with live waveform playback.',
+            style: TextStyle(fontSize: 12, color: BbblColors.textSecondary, height: 1.45),
           ),
         ),
         const SizedBox(height: 16),
@@ -741,7 +729,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     required ValueChanged<bool> onChanged,
   }) {
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
+      duration: const Duration(milliseconds: 120),
       curve: Curves.easeOutCubic,
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -790,8 +778,6 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
         return 'Microphone Permission Denied';
       case MicHealthState.recording:
         return 'Recording Audio...';
-      case MicHealthState.transcribing:
-        return 'Transcribing Speech...';
       case MicHealthState.error:
         return 'Microphone Error';
     }

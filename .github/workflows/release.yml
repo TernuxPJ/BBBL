@@ -136,7 +136,10 @@ jobs:
 
       - name: Build Windows Release executable (BBBL.exe)
         shell: pwsh
-        run: flutter build windows --release --build-name=${{ steps.version.outputs.bare }}
+        run: |
+          $bare = "${{ steps.version.outputs.bare }}"
+          (Get-Content -Raw pubspec.yaml) -replace '(?m)^version:\s*.*$', "version: $bare+1" | Set-Content -Encoding utf8 pubspec.yaml
+          flutter build windows --release --build-name=$bare --dart-define=BBBL_VERSION=$bare
 
       - name: Build Inno Setup Installer (.exe) & SHA-256 checksum
         id: package

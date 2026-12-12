@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:web_socket_channel/web_socket_channel.dart';
+import 'dart:io';
 import '../core/constants/protocol_constants.dart';
 import '../core/models/chat_message.dart';
+import '../core/models/proxy_config.dart';
 import '../core/models/storage_stats.dart';
 import '../core/models/synced_schedule.dart';
 import '../core/models/user_presence.dart';
+import 'proxy_service.dart';
 
 enum WsConnectionState {
   disconnected,
@@ -70,9 +72,10 @@ class RoomSnapshotEvent {
 }
 
 /// Real-time WebSocket client for BBBL's Cloudflare Durable Objects relay.
-/// Handles heartbeat keep-alive, exponential backoff auto-reconnect, and hard stop on `room_full` (4003).
+/// Supports direct WSS, Windows system proxy, and custom SOCKS5 / HTTP / WEB proxy tunneling
+/// with Auto-switch failover, heartbeat keep-alive, and full messenger actions (edit/delete/react/pin/reply).
 class WsService {
-  WebSocketChannel? _channel;
+  WebSocket? _socket;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
@@ -82,6 +85,9 @@ class WsService {
   String _userId = '';
   String _displayName = 'Player';
   String? _avatarData;
+  ProxySettings _proxySettings = const ProxySettings();
+  ProxyEntry? _activeUsedProxy;
+  ProxyEntry? get activeUsedProxy => _activeUsedProxy;
 
   bool _manualDisconnect = false;
   bool _blockedByRoomFull = false;
@@ -94,6 +100,8 @@ class WsService {
   final _snapshotController = StreamController<RoomSnapshotEvent>.broadcast();
   final _presenceController = StreamController<UserPresence>.broadcast();
   final _messageController = StreamController<ChatMessage>.broadcast();
+  final _messageUpdatedController = StreamController<ChatMessage>.broadcast();
+  final _messageDeletedController = StreamController<String>.broadcast();
   final _messagesReadController = StreamController<({String readerId, List<String> ids})>.broadcast();
   final _typingController = StreamController<TypingEvent>.broadcast();
   final _scheduleUpsertController = StreamController<SyncedSchedule>.broadcast();
@@ -108,6 +116,8 @@ class WsService {
   Stream<RoomSnapshotEvent> get snapshotStream => _snapshotController.stream;
   Stream<UserPresence> get presenceStream => _presenceController.stream;
   Stream<ChatMessage> get messageStream => _messageController.stream;
+  Stream<ChatMessage> get messageUpdatedStream => _messageUpdatedController.stream;
+  Stream<String> get messageDeletedStream => _messageDeletedController.stream;
   Stream<({String readerId, List<String> ids})> get messagesReadStream =>
       _messagesReadController.stream;
   Stream<TypingEvent> get typingStream => _typingController.stream;
@@ -125,8 +135,6 @@ class WsService {
     _stateController.add(next);
   }
 
-  /// Normalizes any user-entered relay URL (https://, wss://, with or without /ws)
-  /// into a valid WebSocket URI with `?room=CODE`.
   static Uri? buildWebSocketUri(String rawUrl, String roomCode) {
     var trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return null;
@@ -160,12 +168,14 @@ class WsService {
     required String userId,
     required String displayName,
     String? avatarData,
+    ProxySettings proxySettings = const ProxySettings(),
   }) async {
     _relayUrl = relayUrl.trim();
     _roomCode = roomCode.trim().toUpperCase();
     _userId = userId;
     _displayName = displayName.trim().isEmpty ? 'Player' : displayName.trim();
     _avatarData = avatarData;
+    _proxySettings = proxySettings;
     _manualDisconnect = false;
     _blockedByRoomFull = false;
     _reconnectAttempts = 0;
@@ -177,23 +187,24 @@ class WsService {
     _manualDisconnect = true;
     _reconnectTimer?.cancel();
     _heartbeatTimer?.cancel();
-    await _closeChannel();
+    await _closeSocket();
     _setState(WsConnectionState.disconnected);
   }
 
-  Future<void> _closeChannel() async {
+  Future<void> _closeSocket() async {
     await _subscription?.cancel();
     _subscription = null;
     try {
-      await _channel?.sink.close();
+      await _socket?.close();
     } catch (_) {}
-    _channel = null;
+    _socket = null;
   }
 
   Future<void> _openSocket() async {
     _reconnectTimer?.cancel();
     _heartbeatTimer?.cancel();
-    await _closeChannel();
+    await _closeSocket();
+    _activeUsedProxy = null;
 
     final uri = buildWebSocketUri(_relayUrl, _roomCode);
     if (uri == null) {
@@ -203,21 +214,24 @@ class WsService {
 
     _setState(WsConnectionState.connecting);
     try {
-      final channel = WebSocketChannel.connect(uri);
-      _channel = channel;
-      await channel.ready;
+      final ws = await ProxyService.connectWebSocket(
+        uri,
+        _proxySettings,
+        onProxySelected: (p) => _activeUsedProxy = p,
+      );
+      _socket = ws;
 
       _reconnectAttempts = 0;
       _setState(WsConnectionState.connected);
 
-      _subscription = channel.stream.listen(
+      _subscription = ws.listen(
         _handleRawMessage,
         onError: (Object err) {
           _errorController.add('WebSocket error: $err');
           _handleSocketClosed();
         },
         onDone: () {
-          final closeCode = channel.closeCode;
+          final closeCode = ws.closeCode;
           if (closeCode == BbblConstants.roomFullCloseCode) {
             _blockedByRoomFull = true;
             _setState(WsConnectionState.roomFull);
@@ -228,7 +242,6 @@ class WsService {
         cancelOnError: false,
       );
 
-      // Send join packet immediately upon open
       sendRaw({
         'type': BbblConstants.pktJoin,
         'room_code': _roomCode,
@@ -341,6 +354,19 @@ class WsService {
         }
         break;
 
+      case BbblConstants.srvMessageUpdated:
+        if (packet['message'] is Map<String, dynamic>) {
+          _messageUpdatedController.add(
+            ChatMessage.fromJson(packet['message'] as Map<String, dynamic>),
+          );
+        }
+        break;
+
+      case BbblConstants.srvMessageDeleted:
+        final id = (packet['message_id'] ?? '').toString();
+        if (id.isNotEmpty) _messageDeletedController.add(id);
+        break;
+
       case BbblConstants.srvMessagesRead:
         final readerId = (packet['reader_id'] ?? '').toString();
         final ids = ((packet['message_ids'] as List<dynamic>?) ?? const [])
@@ -403,18 +429,58 @@ class WsService {
   }
 
   void sendRaw(Map<String, dynamic> payload) {
-    final ch = _channel;
-    if (ch == null || _state != WsConnectionState.connected) return;
+    final sock = _socket;
+    if (sock == null || _state != WsConnectionState.connected) return;
     try {
-      ch.sink.add(jsonEncode(payload));
+      sock.add(jsonEncode(payload));
     } catch (_) {}
   }
 
-  void sendMessage({String body = '', String? imageData}) {
+  void sendMessage({
+    String body = '',
+    String? imageData,
+    String? replyToId,
+    String? replyToSender,
+    String? replyToBody,
+  }) {
     sendRaw({
       'type': BbblConstants.pktSendMessage,
       'body': body,
       if (imageData != null && imageData.isNotEmpty) 'image_data': imageData,
+      if (replyToId != null && replyToId.isNotEmpty) 'reply_to_id': replyToId,
+      if (replyToSender != null && replyToSender.isNotEmpty) 'reply_to_sender': replyToSender,
+      if (replyToBody != null && replyToBody.isNotEmpty) 'reply_to_body': replyToBody,
+    });
+  }
+
+  void editMessage({required String messageId, required String body}) {
+    sendRaw({
+      'type': BbblConstants.pktEditMessage,
+      'message_id': messageId,
+      'body': body,
+    });
+  }
+
+  void deleteMessage(String messageId) {
+    sendRaw({
+      'type': BbblConstants.pktDeleteMessage,
+      'message_id': messageId,
+    });
+  }
+
+  void reactMessage({required String messageId, required String emoji}) {
+    sendRaw({
+      'type': BbblConstants.pktReactMessage,
+      'message_id': messageId,
+      'emoji': emoji,
+    });
+  }
+
+  void pinMessage({required String messageId, required bool pinned}) {
+    sendRaw({
+      'type': BbblConstants.pktPinMessage,
+      'message_id': messageId,
+      'pinned': pinned,
     });
   }
 
@@ -502,6 +568,8 @@ class WsService {
     await _snapshotController.close();
     await _presenceController.close();
     await _messageController.close();
+    await _messageUpdatedController.close();
+    await _messageDeletedController.close();
     await _messagesReadController.close();
     await _typingController.close();
     await _scheduleUpsertController.close();

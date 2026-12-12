@@ -2,8 +2,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../core/constants/protocol_constants.dart';
 import '../core/models/app_settings.dart';
+import '../core/models/proxy_config.dart';
 
-/// Persists BBBL user profile, relay configuration, microphone selection, and preferences.
+/// Persists BBBL user profile, relay configuration, microphone selection, proxy settings, and preferences.
 class StorageService {
   static const String _kUserId = 'bbbl_user_id';
   static const String _kDisplayName = 'bbbl_display_name';
@@ -13,13 +14,13 @@ class StorageService {
   static const String _kWorkerName = 'bbbl_cf_worker_name';
   static const String _kMicDeviceId = 'bbbl_mic_device_id';
   static const String _kMicName = 'bbbl_mic_device_name';
-  static const String _kSttLanguage = 'bbbl_stt_language';
-  static const String _kSttApiKey = 'bbbl_stt_api_key';
   static const String _kAutoGame = 'bbbl_auto_game_detect';
   static const String _kAutoIdle = 'bbbl_auto_idle_enabled';
   static const String _kAutoIdleMins = 'bbbl_auto_idle_minutes';
   static const String _kNotifications = 'bbbl_notifications_enabled';
   static const String _kSoundEffects = 'bbbl_sound_effects_enabled';
+  static const String _kProxySettings = 'bbbl_proxy_settings_v1';
+  static const String _kHiddenMessageIds = 'bbbl_hidden_message_ids_v1';
 
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -40,13 +41,12 @@ class StorageService {
       selectedMicDeviceId: prefs.getInt(_kMicDeviceId) ?? -1,
       selectedMicName:
           prefs.getString(_kMicName) ?? 'System Default Microphone',
-      sttLanguage: prefs.getString(_kSttLanguage) ?? 'en-US',
-      sttApiKey: prefs.getString(_kSttApiKey) ?? '',
       autoGameDetect: prefs.getBool(_kAutoGame) ?? true,
       autoIdleEnabled: prefs.getBool(_kAutoIdle) ?? true,
       autoIdleMinutes: prefs.getInt(_kAutoIdleMins) ?? 10,
       notificationsEnabled: prefs.getBool(_kNotifications) ?? true,
       soundEffectsEnabled: prefs.getBool(_kSoundEffects) ?? true,
+      proxySettings: ProxySettings.fromJsonString(prefs.getString(_kProxySettings)),
     );
   }
 
@@ -64,12 +64,23 @@ class StorageService {
     await prefs.setString(_kWorkerName, settings.cloudflareWorkerName.trim());
     await prefs.setInt(_kMicDeviceId, settings.selectedMicDeviceId);
     await prefs.setString(_kMicName, settings.selectedMicName);
-    await prefs.setString(_kSttLanguage, settings.sttLanguage);
-    await prefs.setString(_kSttApiKey, settings.sttApiKey.trim());
     await prefs.setBool(_kAutoGame, settings.autoGameDetect);
     await prefs.setBool(_kAutoIdle, settings.autoIdleEnabled);
     await prefs.setInt(_kAutoIdleMins, settings.autoIdleMinutes);
     await prefs.setBool(_kNotifications, settings.notificationsEnabled);
     await prefs.setBool(_kSoundEffects, settings.soundEffectsEnabled);
+    await prefs.setString(_kProxySettings, settings.proxySettings.toJsonString());
+  }
+
+  Future<Set<String>> loadHiddenMessageIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_kHiddenMessageIds) ?? const <String>[]).toSet();
+  }
+
+  Future<void> saveHiddenMessageIds(Set<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Keep most recent 2000 hidden IDs to prevent unbounded growth
+    final list = ids.length > 2000 ? ids.toList().sublist(ids.length - 2000) : ids.toList();
+    await prefs.setStringList(_kHiddenMessageIds, list);
   }
 }

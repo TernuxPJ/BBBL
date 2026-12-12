@@ -7,11 +7,9 @@ import '../../core/models/user_presence.dart';
 import '../../core/theme/bbbl_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/text_direction_helper.dart';
-import '../../services/audio_stt_service.dart';
 import '../../services/ws_service.dart';
 import '../../widgets/bbbl_avatar.dart';
 import '../../widgets/bbbl_button.dart';
-import '../../widgets/bbbl_glass.dart';
 import '../../widgets/bbbl_icon.dart';
 import '../../widgets/status_badge.dart';
 import '../../widgets/storage_meter_card.dart';
@@ -36,67 +34,27 @@ class PresenceSidebar extends StatefulWidget {
 
 class _PresenceSidebarState extends State<PresenceSidebar> {
   final TextEditingController _noteCtrl = TextEditingController();
-  bool _recordingVoiceStatus = false;
-  double _micLevel = 0.0;
-  StreamSubscription<double>? _levelSub;
+
   Timer? _countdownTicker;
 
   @override
   void initState() {
     super.initState();
-    _levelSub = widget.controller.audioStt.levelStream.listen((lvl) {
-      if (mounted && _recordingVoiceStatus) {
-        setState(() => _micLevel = lvl);
-      }
-    });
     _countdownTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      final hasActiveTimer = widget.controller.selfPresence.returnAt != null ||
+          widget.controller.friendPresence?.returnAt != null;
+      if (hasActiveTimer) setState(() {});
     });
   }
 
   @override
   void dispose() {
-    _levelSub?.cancel();
     _countdownTicker?.cancel();
     _noteCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _toggleVoiceStatus() async {
-    final stt = widget.controller.audioStt;
-    final settings = widget.controller.settings;
-
-    if (_recordingVoiceStatus) {
-      setState(() => _recordingVoiceStatus = false);
-      final res = await stt.stopAndTranscribe(languageCode: settings.sttLanguage, apiKey: settings.sttApiKey);
-      if (!mounted) return;
-      if (res.success && res.transcript.isNotEmpty) {
-        widget.controller.applyVoiceStatusTranscript(res.transcript);
-      } else {
-        widget.controller.showToast(
-          title: 'Voice Status',
-          message: res.errorMessage ?? 'Could not transcribe voice status.',
-          isError: !(res.errorMessage ?? '').startsWith('Windows Voice Typing'),
-        );
-      }
-      return;
-    }
-
-    final started = await stt.startRecording(deviceId: settings.selectedMicDeviceId);
-    if (!mounted) return;
-    if (!started) {
-      widget.controller.showToast(
-        title: 'Microphone Unavailable',
-        message: stt.statusDetail,
-        isError: true,
-      );
-      if (stt.health == MicHealthState.permissionDenied) {
-        widget.onOpenSettings();
-      }
-      return;
-    }
-    setState(() => _recordingVoiceStatus = true);
-  }
 
   void _showNudgeDialog() {
     final customCtrl = TextEditingController();
@@ -256,7 +214,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                         onTap: () => setModalState(() => chosenStatus = st),
                         borderRadius: BorderRadius.circular(8),
                         child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
+                          duration: const Duration(milliseconds: 120),
                           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                           decoration: BoxDecoration(
                             color: active
@@ -272,7 +230,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                              color: active ? Colors.white : BbblColors.textSecondary,
+                              color: active ? (col.computeLuminance() > 0.5 ? BbblColors.bg : Colors.white) : BbblColors.textSecondary,
                             ),
                           ),
                         ),
@@ -417,9 +375,9 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
     final connected = c.connectionState == WsConnectionState.connected;
 
     return Container(
-      width: 300,
+      width: 280,
       decoration: BoxDecoration(
-        color: const Color(0xCC0B101B),
+        color: BbblColors.surface,
         border: Border(right: BorderSide(color: Colors.white.withValues(alpha: 0.09))),
       ),
       child: Column(
@@ -512,10 +470,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                 const SizedBox(height: 8),
                 _buildSelfCard(self, c.detectedGame),
 
-                const SizedBox(height: 14),
 
-                // VOICE STATUS BUTTON
-                _buildVoiceStatusCard(),
               ],
             ),
           ),
@@ -792,7 +747,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                 ),
                 borderRadius: BorderRadius.circular(8),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
+                  duration: const Duration(milliseconds: 120),
                   curve: Curves.easeOutCubic,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
                   decoration: BoxDecoration(
@@ -801,21 +756,13 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                     border: Border.all(
                       color: selected ? color : BbblColors.border,
                     ),
-                    boxShadow: selected
-                        ? [
-                            BoxShadow(
-                              color: color.withValues(alpha: 0.22),
-                              blurRadius: 10,
-                            ),
-                          ]
-                        : null,
                   ),
                   child: Text(
                     st.label,
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected ? Colors.white : BbblColors.textSecondary,
+                      color: selected ? (color.computeLuminance() > 0.5 ? BbblColors.bg : Colors.white) : BbblColors.textSecondary,
                     ),
                   ),
                 ),
@@ -993,51 +940,4 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
     );
   }
 
-  Widget _buildVoiceStatusCard() {
-    final lang = widget.controller.settings.sttLanguage;
-    return BbblGlassCard(
-      padding: const EdgeInsets.all(12),
-      borderRadius: 14,
-      interactive: true,
-      accentBorderColor: _recordingVoiceStatus ? BbblColors.danger : BbblColors.accentCyan,
-      tintColor: _recordingVoiceStatus ? const Color(0xFF241017) : const Color(0xFF0E1422),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: BbblAnimatedButton(
-                  onTap: _toggleVoiceStatus,
-                  label: _recordingVoiceStatus ? 'Stop & Apply Status' : 'Voice Status ($lang)',
-                  iconName: _recordingVoiceStatus ? 'mic_off' : 'mic',
-                  isPrimary: _recordingVoiceStatus,
-                  accentColor: _recordingVoiceStatus ? BbblColors.danger : BbblColors.accentCyan,
-                  isPulsing: _recordingVoiceStatus,
-                  compact: true,
-                ),
-              ),
-            ],
-          ),
-          if (_recordingVoiceStatus) ...[
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: _micLevel.clamp(0.08, 1.0),
-                minHeight: 5,
-                backgroundColor: BbblColors.surface,
-                valueColor: const AlwaysStoppedAnimation<Color>(BbblColors.danger),
-              ),
-            ),
-            const SizedBox(height: 5),
-            const Text(
-              'Speak naturally (e.g. "Kitchen, back in 15 min" or "میرم آشپزخونه ۱۰ دقیقه دیگه میام")',
-              style: TextStyle(fontSize: 10.5, color: BbblColors.textSecondary),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
 }

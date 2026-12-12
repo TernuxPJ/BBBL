@@ -12,6 +12,8 @@ bool FlutterWindow::OnCreate() {
       frame.right - frame.left, frame.bottom - frame.top, project_);
   if (!flutter_controller_->engine() || !flutter_controller_->view()) return false;
   RegisterPlugins(flutter_controller_->engine());
+  native_overlay_ = std::make_unique<BbblNativeOverlay>(
+      flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   flutter_controller_->engine()->SetNextFrameCallback([&]() { this->Show(); });
   flutter_controller_->ForceRedraw();
@@ -19,6 +21,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  native_overlay_.reset();
   if (flutter_controller_) flutter_controller_ = nullptr;
   Win32Window::OnDestroy();
 }

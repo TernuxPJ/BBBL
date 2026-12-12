@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'constants/protocol_constants.dart';
 import 'models/app_settings.dart';
@@ -6,7 +7,6 @@ import 'models/chat_message.dart';
 import 'models/storage_stats.dart';
 import 'models/synced_schedule.dart';
 import 'models/user_presence.dart';
-import 'utils/voice_status_parser.dart';
 import '../services/audio_stt_service.dart';
 import '../services/cloudflare_deployer.dart';
 import '../services/game_detector_service.dart';
@@ -84,7 +84,10 @@ class AppController extends ChangeNotifier {
   List<UserPresence> get peers => List.unmodifiable(_peers);
 
   final List<ChatMessage> _messages = <ChatMessage>[];
-  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  final Set<String> _hiddenMessageIds = <String>{};
+  List<ChatMessage> get messages => List.unmodifiable(
+        _messages.where((m) => !_hiddenMessageIds.contains(m.id)),
+      );
 
   final List<SyncedSchedule> _schedules = <SyncedSchedule>[];
   List<SyncedSchedule> get schedules => List.unmodifiable(_schedules);
@@ -142,6 +145,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> initialize() async {
     _settings = await _storage.loadSettings();
+    _hiddenMessageIds.addAll(await _storage.loadHiddenMessageIds());
     await _notifications.initialize();
     await _audioStt.refreshMicrophones();
     await _gameDetector.initialize();
@@ -215,7 +219,9 @@ class AppController extends ChangeNotifier {
         _friendIsTyping = false;
         _ws.markMessagesRead([msg.id]);
         final friend = friendPresence;
-        final preview = msg.hasText ? msg.body : 'Sent a photo';
+        final preview = msg.hasAudio
+            ? 'Voice message (${msg.audioDurationSeconds}s)'
+            : (msg.hasText ? msg.body : 'Sent a photo');
 
         if (_settings.notificationsEnabled) {
           showToast(
@@ -239,7 +245,21 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }));
 
-    _subs.add(_ws.messagesReadStream.listen((ev) {
+    _subs.add(_ws.messageUpdatedStream.listen((updated) {
+      final idx = _messages.indexWhere((m) => m.id == updated.id);
+      if (idx >= 0) {
+        _messages[idx] = updated;
+        notifyListeners();
+      }
+    }));
+
+    _subs.add(_ws.messageDeletedStream.listen((msgId) {
+      final before = _messages.length;
+      _messages.removeWhere((m) => m.id == msgId);
+      if (_messages.length != before) notifyListeners();
+    }));
+
+        _subs.add(_ws.messagesReadStream.listen((ev) {
       var changed = false;
       for (var i = 0; i < _messages.length; i++) {
         final m = _messages[i];
@@ -442,6 +462,7 @@ class AppController extends ChangeNotifier {
       userId: _settings.userId,
       displayName: _settings.displayName,
       avatarData: _settings.avatarData,
+      proxySettings: _settings.proxySettings,
     );
   }
 
@@ -451,6 +472,7 @@ class AppController extends ChangeNotifier {
         updated.roomCode.trim().toUpperCase() != _settings.roomCode.trim().toUpperCase() ||
         updated.displayName.trim() != _settings.displayName.trim();
     final avatarChanged = updated.avatarData != _settings.avatarData;
+    final proxyChanged = updated.proxySettings.toJsonString() != _settings.proxySettings.toJsonString();
 
     _settings = updated;
     await _storage.saveSettings(updated);
@@ -462,7 +484,7 @@ class AppController extends ChangeNotifier {
       _inAutoGame = false;
     }
 
-    if (reconnect || relayOrRoomChanged) {
+    if (reconnect || relayOrRoomChanged || proxyChanged) {
       await connectRelay();
     } else if (avatarChanged && _connectionState == WsConnectionState.connected) {
       final cur = selfPresence;
@@ -478,7 +500,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void sendMessage({String body = '', String? imageData}) {
+  void sendMessage({String body = '', String? imageData, ChatMessage? replyTo}) {
     if (_connectionState != WsConnectionState.connected) {
       showToast(
         title: 'Not Connected',
@@ -487,7 +509,131 @@ class AppController extends ChangeNotifier {
       );
       return;
     }
-    _ws.sendMessage(body: body, imageData: imageData);
+    _ws.sendMessage(
+      body: body,
+      imageData: imageData,
+      replyToId: replyTo?.id,
+      replyToSender: replyTo?.senderName,
+      replyToBody: replyTo?.previewText,
+    );
+  }
+
+  void editMessage({required String messageId, required String body}) {
+    final trimmed = body.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx >= 0) {
+      _messages[idx] = _messages[idx].copyWith(
+        body: trimmed,
+        editedAt: DateTime.now().toUtc(),
+      );
+      notifyListeners();
+    }
+    _ws.editMessage(messageId: messageId, body: trimmed);
+  }
+
+  /// One-sided delete (حذف یک‌طرفه): hides the message locally for this user only.
+  Future<void> deleteMessageForMe(String messageId) async {
+    _hiddenMessageIds.add(messageId);
+    notifyListeners();
+    await _storage.saveHiddenMessageIds(_hiddenMessageIds);
+  }
+
+  /// Two-sided delete (حذف دوطرفه): permanently deletes the message for both users.
+  void deleteMessage(String messageId) {
+    _messages.removeWhere((m) => m.id == messageId);
+    _hiddenMessageIds.remove(messageId);
+    notifyListeners();
+    _ws.deleteMessage(messageId);
+  }
+
+  /// One-sided clear chat: hides all currently loaded messages locally for this user only.
+  Future<void> clearChatForMe() async {
+    for (final m in _messages) {
+      _hiddenMessageIds.add(m.id);
+    }
+    notifyListeners();
+    await _storage.saveHiddenMessageIds(_hiddenMessageIds);
+    showToast(title: 'Chat Cleared', message: 'Messages hidden for you only (one-sided).');
+  }
+
+  String buildChatExportText() {
+    final buf = StringBuffer();
+    buf.writeln('BBBL Chat Export — Room ${_settings.roomCode}');
+    buf.writeln('Exported: ${DateTime.now().toLocal()}');
+    buf.writeln('Messages: ${messages.length}');
+    buf.writeln('----------------------------------------');
+    for (final m in messages) {
+      final ts = m.timestamp.toLocal().toIso8601String().replaceFirst('T', ' ').substring(0, 19);
+      final edited = m.isEdited ? ' (edited)' : '';
+      final content = m.hasAudio
+          ? '[Voice message ${m.audioDurationSeconds}s]'
+          : (m.hasImage
+              ? (m.hasText ? '[Photo] ${m.body}' : '[Photo]')
+              : m.body);
+      buf.writeln('[$ts] ${m.senderName}$edited: $content');
+    }
+    return buf.toString();
+  }
+
+  String buildChatExportJson() {
+    final data = {
+      'app': 'BBBL',
+      'room_code': _settings.roomCode,
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'messages': messages.map((m) => {
+        'id': m.id,
+        'sender_id': m.senderId,
+        'sender_name': m.senderName,
+        'body': m.hasAudio ? '[Voice message ${m.audioDurationSeconds}s]' : m.body,
+        'has_photo': m.hasImage,
+        'has_voice': m.hasAudio,
+        'timestamp': m.timestamp.toUtc().toIso8601String(),
+        'edited_at': m.editedAt?.toUtc().toIso8601String(),
+        'pinned': m.pinned,
+        'reactions': m.reactions,
+      }).toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(data);
+  }
+
+  void reactMessage({required String messageId, required String emoji}) {
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx >= 0) {
+      final cur = _messages[idx];
+      final next = <String, List<String>>{};
+      cur.reactions.forEach((k, v) => next[k] = List<String>.from(v));
+      final list = next.putIfAbsent(emoji, () => <String>[]);
+      if (list.contains(_settings.userId)) {
+        list.remove(_settings.userId);
+        if (list.isEmpty) next.remove(emoji);
+      } else {
+        list.add(_settings.userId);
+      }
+      _messages[idx] = cur.copyWith(reactions: next);
+      notifyListeners();
+    }
+    _ws.reactMessage(messageId: messageId, emoji: emoji);
+  }
+
+  void pinMessage({required String messageId, required bool pinned}) {
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    if (idx >= 0) {
+      _messages[idx] = _messages[idx].copyWith(pinned: pinned);
+      notifyListeners();
+    }
+    _ws.pinMessage(messageId: messageId, pinned: pinned);
+  }
+
+  void sendVoiceMessage({
+    required String audioDataUri,
+    required int durationSeconds,
+    required List<double> waveform,
+  }) {
+    sendMessage(
+      body: ChatMessage.encodeVoiceMeta(durationSeconds, waveform),
+      imageData: audioDataUri,
+    );
   }
 
   void setTyping(bool isTyping) {
@@ -511,21 +657,6 @@ class AppController extends ChangeNotifier {
       avatarData: _settings.avatarData,
       returnAt: returnAt,
       updatedViaVoice: updatedViaVoice,
-    );
-  }
-
-  void applyVoiceStatusTranscript(String transcript) {
-    final parsed = VoiceStatusParser.parse(transcript);
-    updatePresence(
-      status: parsed.status,
-      location: parsed.location,
-      customNote: parsed.customNote,
-      returnAt: parsed.returnAt,
-      updatedViaVoice: true,
-    );
-    showToast(
-      title: 'Voice Status Updated',
-      message: '${parsed.status.label} • ${parsed.location}',
     );
   }
 
