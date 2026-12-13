@@ -26,7 +26,7 @@ class TextDirectionHelper {
     return TextDirection.ltr;
   }
 
-  /// Picks Vazirmatn for Persian/RTL strings and Inter for Latin strings.
+  /// Picks Vazirmatn for Persian/RTL strings and Geist for Latin strings.
   static String fontFamilyFor(String text) {
     return containsRtl(text) ? BbblTheme.fontPersian : BbblTheme.fontSans;
   }

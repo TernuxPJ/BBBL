@@ -86,10 +86,12 @@ class BbblTheme {
   static const String fontSans = 'Geist';
   static const String fontPersian = 'Vazirmatn';
   static const String fontMono = 'GeistMono';
+  static const String fontEmoji = 'AppleColorEmoji';
 
   static const List<String> fontFallback = <String>[
     fontPersian,
     fontSans,
+    fontEmoji,
     'Segoe UI Emoji',
     'Segoe UI Symbol',
   ];
@@ -281,10 +283,11 @@ class BbblTheme {
           animationDuration: Duration.zero,
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          textStyle: baseText.copyWith(
+          textStyle: const TextStyle(
+            fontFamily: fontSans,
+            fontFamilyFallback: fontFallback,
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: BbblColors.bg,
           ),
         ),
       ),
@@ -292,14 +295,17 @@ class BbblTheme {
         style: FilledButton.styleFrom(
           backgroundColor: Colors.white,
           foregroundColor: BbblColors.bg,
+          disabledBackgroundColor: BbblColors.surfaceElevated,
+          disabledForegroundColor: BbblColors.textMuted,
           splashFactory: NoSplash.splashFactory,
           animationDuration: Duration.zero,
           padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          textStyle: baseText.copyWith(
+          textStyle: const TextStyle(
+            fontFamily: fontSans,
+            fontFamilyFallback: fontFallback,
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: BbblColors.bg,
           ),
         ),
       ),
@@ -307,26 +313,31 @@ class BbblTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: BbblColors.textPrimary,
           backgroundColor: BbblColors.surfaceElevated,
+          disabledForegroundColor: BbblColors.textMuted,
           side: const BorderSide(color: BbblColors.border),
           splashFactory: NoSplash.splashFactory,
           animationDuration: Duration.zero,
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          textStyle: baseText.copyWith(
+          textStyle: const TextStyle(
+            fontFamily: fontSans,
+            fontFamilyFallback: fontFallback,
             fontSize: 13,
             fontWeight: FontWeight.w500,
-            color: BbblColors.textPrimary,
           ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: BbblColors.textSecondary,
+          disabledForegroundColor: BbblColors.textMuted,
           splashFactory: NoSplash.splashFactory,
           animationDuration: Duration.zero,
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: baseText.copyWith(
+          textStyle: const TextStyle(
+            fontFamily: fontSans,
+            fontFamilyFallback: fontFallback,
             fontSize: 13,
             fontWeight: FontWeight.w600,
           ),

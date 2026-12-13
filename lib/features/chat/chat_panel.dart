@@ -1296,7 +1296,12 @@ class _ChatPanelState extends State<ChatPanel> {
                     hintText: _editingMessage != null
                         ? 'Edit your message...'
                         : 'Message ${c.friendPresence?.displayName ?? c.settings.roomCode}...',
-                    hintStyle: const TextStyle(color: BbblColors.textMuted, fontSize: 13),
+                    hintStyle: const TextStyle(
+                      fontFamily: BbblTheme.fontSans,
+                      fontFamilyFallback: BbblTheme.fontFallback,
+                      color: BbblColors.textMuted,
+                      fontSize: 13,
+                    ),
                     filled: false,
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,

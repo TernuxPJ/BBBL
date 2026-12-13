@@ -285,7 +285,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
           ),
           ElevatedButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            style: ElevatedButton.styleFrom(backgroundColor: BbblColors.danger),
+            style: ElevatedButton.styleFrom(backgroundColor: BbblColors.danger, foregroundColor: Colors.white),
             child: const Text('Delete All Messages'),
           ),
         ],

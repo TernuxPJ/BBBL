@@ -9,6 +9,7 @@ import 'widgets/apple_emoji.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppleEmojiRegistry.init();
+  await AppleEmojiRegistry.loadEmojiFont();
 
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     await windowManager.ensureInitialized();

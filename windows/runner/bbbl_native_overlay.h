@@ -120,7 +120,7 @@ class BbblNativeOverlay {
   std::vector<std::pair<std::string, std::string>> pending_actions_;
   bool draining_actions_ = false;
 
-  // Toast state
+  // Toast state (high-resolution QPC clock + Telegram Desktop smooth bottom-up slide + hover-to-pause)
   HWND toast_hwnd_ = nullptr;
   std::wstring toast_title_;
   std::wstring toast_body_;
@@ -130,13 +130,15 @@ class BbblNativeOverlay {
   bool toast_close_hovered_ = false;
   bool toast_hovered_ = false;
   bool toast_settled_ = false;
-  DWORD toast_start_tick_ = 0;
-  DWORD toast_close_tick_ = 0;
-  DWORD toast_last_bar_paint_ = 0;
+  double toast_start_ms_ = 0.0;
+  double toast_close_ms_ = 0.0;
+  double toast_last_tick_ms_ = 0.0;
+  double toast_hold_elapsed_ms_ = 0.0;
+  double toast_last_bar_paint_ms_ = 0.0;
   int toast_target_x_ = 0;
   int toast_target_y_ = 0;
   int toast_w_ = 368;
-  int toast_h_ = 104;
+  int toast_h_ = 96;
   RECT toast_close_rect_ = {0, 0, 0, 0};
 
   // Tray popover state

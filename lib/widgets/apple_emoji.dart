@@ -7,8 +7,25 @@ class AppleEmojiRegistry {
   AppleEmojiRegistry._();
 
   static const String _prefix = 'assets/emojis/apple/';
+  static const String _emojiFontAsset = 'assets/fonts/AppleColorEmoji.ttf';
   static final Set<String> _available = <String>{};
   static bool _initialized = false;
+  static bool _emojiFontLoaded = false;
+
+  /// Dynamically registers bundled AppleColorEmoji.ttf (when fetched during CI)
+  /// so EditableText / TextField renders native Apple Color Emojis instead of Segoe UI Emoji.
+  static Future<void> loadEmojiFont() async {
+    if (_emojiFontLoaded) return;
+    _emojiFontLoaded = true;
+    try {
+      final data = await rootBundle.load(_emojiFontAsset);
+      final loader = FontLoader(BbblTheme.fontEmoji);
+      loader.addFont(Future<ByteData>.value(data));
+      await loader.load();
+    } catch (_) {
+      // Optional asset in local dev builds; falls back cleanly to system emoji font.
+    }
+  }
 
   /// Loads all bundled Apple emoji asset paths from Flutter's AssetManifest once at startup.
   static Future<void> init() async {
@@ -91,13 +108,23 @@ class AppleEmoji extends StatelessWidget {
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => Text(
           emoji,
-          style: TextStyle(fontSize: size * 0.85, height: 1.0),
+          style: TextStyle(
+            fontFamily: BbblTheme.fontEmoji,
+            fontFamilyFallback: BbblTheme.fontFallback,
+            fontSize: size * 0.85,
+            height: 1.0,
+          ),
         ),
       );
     }
     return Text(
       emoji,
-      style: TextStyle(fontSize: size * 0.85, height: 1.0),
+      style: TextStyle(
+        fontFamily: BbblTheme.fontEmoji,
+        fontFamilyFallback: BbblTheme.fontFallback,
+        fontSize: size * 0.85,
+        height: 1.0,
+      ),
     );
   }
 }

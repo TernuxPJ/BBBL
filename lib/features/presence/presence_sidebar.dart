@@ -230,7 +230,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                              color: active ? (col.computeLuminance() > 0.5 ? BbblColors.bg : Colors.white) : BbblColors.textSecondary,
+                              color: active ? Colors.white : BbblColors.textSecondary,
                             ),
                           ),
                         ),
@@ -765,7 +765,7 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      color: selected ? (color.computeLuminance() > 0.5 ? BbblColors.bg : Colors.white) : BbblColors.textSecondary,
+                      color: selected ? Colors.white : BbblColors.textSecondary,
                     ),
                   ),
                 ),

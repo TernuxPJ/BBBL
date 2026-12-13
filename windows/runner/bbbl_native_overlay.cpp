@@ -11,9 +11,23 @@ constexpr wchar_t kToastClassName[] = L"BbblNativeToastWindowClass";
 constexpr wchar_t kTrayClassName[] = L"BbblNativeTrayPopoverClass";
 constexpr UINT_PTR kToastAnimTimerId = 1001;
 constexpr UINT kMsgDispatchDartAction = WM_APP + 101;
-constexpr DWORD kToastInMs = 220;
-constexpr DWORD kToastHoldMs = 4400;
-constexpr DWORD kToastOutMs = 200;
+constexpr double kToastInMs = 260.0;
+constexpr double kToastHoldMs = 4600.0;
+constexpr double kToastOutMs = 220.0;
+
+double NowMs() {
+  static LARGE_INTEGER freq = []() {
+    LARGE_INTEGER f = {};
+    QueryPerformanceFrequency(&f);
+    return f;
+  }();
+  LARGE_INTEGER now = {};
+  QueryPerformanceCounter(&now);
+  if (freq.QuadPart <= 0) {
+    return static_cast<double>(GetTickCount64());
+  }
+  return (static_cast<double>(now.QuadPart) * 1000.0) / static_cast<double>(freq.QuadPart);
+}
 
 std::wstring Utf8ToWide(const std::string& s) {
   if (s.empty()) return L"";
@@ -293,13 +307,13 @@ void BbblNativeOverlay::EnsureCachedFonts(float scale) {
   fonts_.toast_badge = MakeFontPx(L"Geist", L"Geist SemiBold", L"Segoe UI",
                                   17.0f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
   fonts_.toast_close = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
-                                  12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+                                  12.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_title_en = MakeFontPx(L"Geist SemiBold", L"Geist", L"Segoe UI",
-                                     13.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
+                                     13.6f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
   fonts_.toast_title_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
-                                     13.8f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+                                     13.6f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
   fonts_.toast_time = MakeFontPx(L"Geist Mono", nullptr, L"Consolas",
-                                 11.2f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+                                 10.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_body_en = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
                                     12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_body_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
@@ -380,12 +394,17 @@ void BbblNativeOverlay::ApplyOptimisticTrayAction(const std::string& action) {
 
 // ============================================================================
 // 1. TELEGRAM DESKTOP-STYLE FLOATING NOTIFICATION WINDOW
+//    - High-resolution QueryPerformanceCounter timing (~120Hz smooth frames)
+//    - Smooth bottom-up slide + opacity fade (easeOutQuart in, easeInCubic out)
+//    - Hover-to-pause auto-dismiss & progress bar
+//    - Proper RTL right-alignment for Persian messages
 // ============================================================================
 
 void BbblNativeOverlay::ShowToast(const std::wstring& title,
                                   const std::wstring& body,
                                   const std::wstring& time_text,
                                   bool is_error) {
+  const double now = NowMs();
   toast_title_ = title;
   toast_body_ = body;
   toast_time_ = time_text;
@@ -394,17 +413,20 @@ void BbblNativeOverlay::ShowToast(const std::wstring& title,
   toast_close_hovered_ = false;
   toast_hovered_ = false;
   toast_settled_ = false;
-  toast_start_tick_ = GetTickCount();
-  toast_last_bar_paint_ = toast_start_tick_;
+  toast_start_ms_ = now;
+  toast_last_tick_ms_ = now;
+  toast_hold_elapsed_ms_ = 0.0;
+  toast_last_bar_paint_ms_ = now;
 
   const float scale = GetDpiScale();
   EnsureCachedFonts(scale);
   toast_w_ = S(368, scale);
-  toast_h_ = S(98, scale);
+  toast_h_ = S(96, scale);
 
   RECT work = {0, 0, 1920, 1040};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
   const int margin = S(16, scale);
+  const int slide_in_px = S(28, scale);
   toast_target_x_ = work.right - toast_w_ - margin;
   toast_target_y_ = work.bottom - toast_h_ - margin;
 
@@ -414,8 +436,8 @@ void BbblNativeOverlay::ShowToast(const std::wstring& title,
         kToastClassName,
         L"BBBL Notification",
         WS_POPUP,
-        toast_target_x_ + S(36, scale),
-        toast_target_y_,
+        toast_target_x_,
+        toast_target_y_ + slide_in_px,
         toast_w_,
         toast_h_,
         nullptr,
@@ -428,75 +450,92 @@ void BbblNativeOverlay::ShowToast(const std::wstring& title,
   }
   if (!toast_hwnd_) return;
 
-  SetLayeredWindowAttributes(toast_hwnd_, 0, 10, LWA_ALPHA);
+  SetLayeredWindowAttributes(toast_hwnd_, 0, 4, LWA_ALPHA);
   SetWindowPos(toast_hwnd_,
                HWND_TOPMOST,
-               toast_target_x_ + S(36, scale),
-               toast_target_y_,
+               toast_target_x_,
+               toast_target_y_ + slide_in_px,
                toast_w_,
                toast_h_,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
   InvalidateRect(toast_hwnd_, nullptr, FALSE);
-  SetTimer(toast_hwnd_, kToastAnimTimerId, 16, nullptr);
+  SetTimer(toast_hwnd_, kToastAnimTimerId, 8, nullptr);
 }
 
 void BbblNativeOverlay::HideToast() {
   if (!toast_hwnd_ || !IsWindowVisible(toast_hwnd_)) return;
   if (!toast_closing_) {
     toast_closing_ = true;
-    toast_close_tick_ = GetTickCount();
+    toast_close_ms_ = NowMs();
   }
 }
 
 void BbblNativeOverlay::TickToastAnimation() {
   if (!toast_hwnd_) return;
-  const DWORD now = GetTickCount();
+  const double now = NowMs();
+  const double dt = std::clamp(now - toast_last_tick_ms_, 0.0, 50.0);
+  toast_last_tick_ms_ = now;
+
   const float scale = GetDpiScale();
-  const int slide_px = S(36, scale);
+  const int slide_in_px = S(28, scale);
+  const int slide_out_px = S(20, scale);
 
   if (!toast_closing_) {
-    const DWORD elapsed = now - toast_start_tick_;
-    if (elapsed >= kToastInMs + kToastHoldMs) {
-      toast_closing_ = true;
-      toast_close_tick_ = now;
-    } else if (elapsed < kToastInMs) {
-      float t = static_cast<float>(elapsed) / static_cast<float>(kToastInMs);
-      float inv = 1.0f - t;
-      float ease = 1.0f - (inv * inv * inv);
-      int cur_x = toast_target_x_ + static_cast<int>(std::lround((1.0f - ease) * slide_px));
-      BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround(ease * 255.0f)), 0, 255));
+    const double since_start = now - toast_start_ms_;
+    if (since_start < kToastInMs) {
+      // Telegram Desktop-style smooth bottom-up slide + opacity fade (easeOutQuart)
+      const double t = std::clamp(since_start / kToastInMs, 0.0, 1.0);
+      const double inv = 1.0 - t;
+      const double ease_pos = 1.0 - (inv * inv * inv * inv);
+      const double ease_alpha = 1.0 - (inv * inv * inv);
+      const int cur_y = toast_target_y_ + static_cast<int>(std::lround((1.0 - ease_pos) * slide_in_px));
+      const BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround(ease_alpha * 255.0)), 0, 255));
       SetLayeredWindowAttributes(toast_hwnd_, 0, alpha, LWA_ALPHA);
-      SetWindowPos(toast_hwnd_, HWND_TOPMOST, cur_x, toast_target_y_, toast_w_, toast_h_,
-                   SWP_NOACTIVATE | SWP_NOSIZE);
-      InvalidateRect(toast_hwnd_, nullptr, FALSE);
+      SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, cur_y, 0, 0,
+                   SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
     } else {
-      // Snap once to final position & full opacity, then only repaint progress bar at ~30fps
+      // Snap once to final resting position & full opacity
       if (!toast_settled_) {
         toast_settled_ = true;
         SetLayeredWindowAttributes(toast_hwnd_, 0, 255, LWA_ALPHA);
-        SetWindowPos(toast_hwnd_, HWND_TOPMOST, toast_target_x_, toast_target_y_, toast_w_, toast_h_,
-                     SWP_NOACTIVATE | SWP_NOSIZE);
+        SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, toast_target_y_, 0, 0,
+                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
         InvalidateRect(toast_hwnd_, nullptr, FALSE);
-        toast_last_bar_paint_ = now;
-      } else if (now - toast_last_bar_paint_ >= 33) {
-        toast_last_bar_paint_ = now;
-        InvalidateRect(toast_hwnd_, nullptr, FALSE);
+        toast_last_bar_paint_ms_ = now;
+        return;
+      }
+
+      // Hover-to-pause: freeze hold timer & progress bar while cursor is over the notification
+      if (!toast_hovered_) {
+        toast_hold_elapsed_ms_ += dt;
+        if (toast_hold_elapsed_ms_ >= kToastHoldMs) {
+          toast_closing_ = true;
+          toast_close_ms_ = now;
+          return;
+        }
+        // Smooth 60fps repaint of the bottom progress bar only
+        if (now - toast_last_bar_paint_ms_ >= 16.0) {
+          toast_last_bar_paint_ms_ = now;
+          const int bar_h = S(4, scale);
+          RECT bar_rc = {0, toast_h_ - bar_h, toast_w_, toast_h_};
+          InvalidateRect(toast_hwnd_, &bar_rc, FALSE);
+        }
       }
     }
   } else {
-    const DWORD elapsed = now - toast_close_tick_;
-    float t = static_cast<float>(elapsed) / static_cast<float>(kToastOutMs);
-    if (t >= 1.0f) {
+    const double elapsed = now - toast_close_ms_;
+    const double t = elapsed / kToastOutMs;
+    if (t >= 1.0) {
       KillTimer(toast_hwnd_, kToastAnimTimerId);
       ShowWindow(toast_hwnd_, SW_HIDE);
       return;
     }
-    float ease = t * t * t;
-    int cur_x = toast_target_x_ + static_cast<int>(std::lround(ease * slide_px));
-    BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround((1.0f - ease) * 255.0f)), 0, 255));
+    const double ease = t * t * t;
+    const int cur_y = toast_target_y_ + static_cast<int>(std::lround(ease * slide_out_px));
+    const BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround((1.0 - ease) * 255.0)), 0, 255));
     SetLayeredWindowAttributes(toast_hwnd_, 0, alpha, LWA_ALPHA);
-    SetWindowPos(toast_hwnd_, HWND_TOPMOST, cur_x, toast_target_y_, toast_w_, toast_h_,
-                 SWP_NOACTIVATE | SWP_NOSIZE);
+    SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, cur_y, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
   }
 }
 
@@ -568,6 +607,7 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case WM_MOUSELEAVE:
       toast_hovered_ = false;
       toast_close_hovered_ = false;
+      toast_last_tick_ms_ = NowMs();
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_LBUTTONUP: {
@@ -597,39 +637,38 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
   g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
 
+  // Pure BBBL monochrome Telegram Desktop-style dark notification card
   const Gdiplus::Color bg = toast_hovered_
-      ? Gdiplus::Color(255, 24, 24, 29)
-      : Gdiplus::Color(255, 14, 14, 18);
+      ? Gdiplus::Color(255, 32, 32, 38)
+      : Gdiplus::Color(255, 23, 23, 27);
   const Gdiplus::Color accent = toast_is_error_
       ? Gdiplus::Color(255, 239, 68, 68)
       : Gdiplus::Color(255, 250, 250, 250);
   const Gdiplus::Color border = toast_is_error_
-      ? Gdiplus::Color(200, 239, 68, 68)
-      : Gdiplus::Color(150, 255, 255, 255);
+      ? Gdiplus::Color(220, 239, 68, 68)
+      : Gdiplus::Color(255, 42, 42, 50);
 
-  // Full background fill + 1px accent border
+  // Full background fill + clean 1px border
   Gdiplus::SolidBrush bg_brush(bg);
   g.FillRectangle(&bg_brush, 0, 0, w, h);
-  Gdiplus::Pen border_pen(border, 1.4f);
-  g.DrawRectangle(&border_pen, 0.7f, 0.7f, static_cast<Gdiplus::REAL>(w) - 1.4f,
-                  static_cast<Gdiplus::REAL>(h) - 1.4f);
+  Gdiplus::Pen border_pen(border, 1.2f);
+  g.DrawRectangle(&border_pen, 0.6f, 0.6f, static_cast<Gdiplus::REAL>(w) - 1.2f,
+                  static_cast<Gdiplus::REAL>(h) - 1.2f);
 
-  // Left BBBL badge
-  int pad = S(14, scale);
-  int icon_sz = S(40, scale);
-  int icon_y = (h - S(4, scale) - icon_sz) / 2;
-  Gdiplus::Color badge_bg = toast_is_error_
-      ? Gdiplus::Color(48, 239, 68, 68)
-      : Gdiplus::Color(28, 255, 255, 255);
-  FillRoundRect(g,
-                static_cast<Gdiplus::REAL>(pad),
-                static_cast<Gdiplus::REAL>(icon_y),
-                static_cast<Gdiplus::REAL>(icon_sz),
-                static_cast<Gdiplus::REAL>(icon_sz),
-                static_cast<Gdiplus::REAL>(S(11, scale)),
-                badge_bg,
-                &border,
-                1.0f);
+  // Telegram Desktop-style circular avatar/badge on the left
+  const int pad = S(14, scale);
+  const int icon_sz = S(44, scale);
+  const int icon_y = (h - S(3, scale) - icon_sz) / 2;
+  const Gdiplus::Color badge_bg = toast_is_error_
+      ? Gdiplus::Color(52, 239, 68, 68)
+      : Gdiplus::Color(255, 38, 38, 46);
+  const Gdiplus::Color badge_bd = toast_is_error_
+      ? Gdiplus::Color(180, 239, 68, 68)
+      : Gdiplus::Color(255, 62, 62, 74);
+  Gdiplus::SolidBrush badge_brush(badge_bg);
+  Gdiplus::Pen badge_pen(badge_bd, 1.0f);
+  g.FillEllipse(&badge_brush, pad, icon_y, icon_sz, icon_sz);
+  g.DrawEllipse(&badge_pen, pad, icon_y, icon_sz, icon_sz);
 
   Gdiplus::SolidBrush accent_brush(accent);
   Gdiplus::StringFormat center_fmt;
@@ -641,11 +680,11 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                           static_cast<Gdiplus::REAL>(icon_sz));
   g.DrawString(toast_is_error_ ? L"!" : L"B", -1, fonts_.toast_badge.get(), badge_rc, &center_fmt, &accent_brush);
 
-  // Close button (top-right)
-  int close_sz = S(22, scale);
+  // Close button (top-right, pure monochrome hover)
+  const int close_sz = S(22, scale);
   toast_close_rect_ = {w - pad - close_sz, S(10, scale), w - pad, S(10, scale) + close_sz};
   if (toast_close_hovered_) {
-    Gdiplus::Color hov(255, 36, 46, 68);
+    Gdiplus::Color hov(255, 48, 48, 58);
     FillRoundRect(g,
                   static_cast<Gdiplus::REAL>(toast_close_rect_.left),
                   static_cast<Gdiplus::REAL>(toast_close_rect_.top),
@@ -654,62 +693,79 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                   static_cast<Gdiplus::REAL>(S(6, scale)),
                   hov);
   }
-  Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 148, 163, 184));
+  Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 138, 138, 152));
+  Gdiplus::SolidBrush close_brush(toast_close_hovered_
+      ? Gdiplus::Color(255, 250, 250, 250)
+      : Gdiplus::Color(255, 138, 138, 152));
   Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(toast_close_rect_.left),
                           static_cast<Gdiplus::REAL>(toast_close_rect_.top),
                           static_cast<Gdiplus::REAL>(close_sz),
                           static_cast<Gdiplus::REAL>(close_sz));
-  g.DrawString(L"\u2715", -1, fonts_.toast_close.get(), close_rf, &center_fmt, &muted_brush);
+  g.DrawString(L"\u2715", -1, fonts_.toast_close.get(), close_rf, &center_fmt, &close_brush);
 
   // Text region
-  int text_x = pad + icon_sz + S(12, scale);
-  int text_w = w - text_x - pad - close_sz - S(6, scale);
+  const int text_x = pad + icon_sz + S(12, scale);
+  const int text_w = w - text_x - pad - close_sz - S(6, scale);
 
-  // Title + time
-  Gdiplus::Font* title_font = ContainsRtlChars(toast_title_)
+  // Title + timestamp
+  const bool title_rtl = ContainsRtlChars(toast_title_);
+  Gdiplus::Font* title_font = title_rtl
       ? fonts_.toast_title_fa.get()
       : fonts_.toast_title_en.get();
-  Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 243, 246, 252));
-  Gdiplus::StringFormat left_trim;
-  left_trim.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  left_trim.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 250, 250, 250));
+  Gdiplus::StringFormat title_fmt;
+  title_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+  title_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                           (title_rtl ? Gdiplus::StringFormatFlagsDirectionRightToLeft : 0));
+  if (title_rtl) {
+    title_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+  }
 
-  int time_w = S(44, scale);
+  const int time_w = S(42, scale);
   Gdiplus::RectF title_rc(static_cast<Gdiplus::REAL>(text_x),
-                          static_cast<Gdiplus::REAL>(S(14, scale)),
+                          static_cast<Gdiplus::REAL>(S(13, scale)),
                           static_cast<Gdiplus::REAL>(text_w - time_w),
                           static_cast<Gdiplus::REAL>(S(22, scale)));
-  g.DrawString(toast_title_.c_str(), -1, title_font, title_rc, &left_trim, &white_brush);
+  g.DrawString(toast_title_.c_str(), -1, title_font, title_rc, &title_fmt, &white_brush);
 
   Gdiplus::StringFormat right_fmt;
   right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
   Gdiplus::RectF time_rc(static_cast<Gdiplus::REAL>(text_x + text_w - time_w),
-                         static_cast<Gdiplus::REAL>(S(16, scale)),
+                         static_cast<Gdiplus::REAL>(S(15, scale)),
                          static_cast<Gdiplus::REAL>(time_w),
                          static_cast<Gdiplus::REAL>(S(18, scale)));
   g.DrawString(toast_time_.c_str(), -1, fonts_.toast_time.get(), time_rc, &right_fmt, &muted_brush);
 
-  // Body (2-line wrapped, supports Persian & English cleanly)
-  Gdiplus::Font* body_font = ContainsRtlChars(toast_body_)
+  // Body (2-line wrapped, proper RTL right-alignment for Persian & LTR for English)
+  const bool body_rtl = ContainsRtlChars(toast_body_);
+  Gdiplus::Font* body_font = body_rtl
       ? fonts_.toast_body_fa.get()
       : fonts_.toast_body_en.get();
-  Gdiplus::SolidBrush sec_brush(Gdiplus::Color(255, 178, 192, 214));
+  Gdiplus::SolidBrush sec_brush(Gdiplus::Color(255, 168, 168, 180));
   Gdiplus::StringFormat body_fmt;
   body_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisWord);
+  if (body_rtl) {
+    body_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsDirectionRightToLeft);
+    body_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+  }
   Gdiplus::RectF body_rc(static_cast<Gdiplus::REAL>(text_x),
-                         static_cast<Gdiplus::REAL>(S(38, scale)),
+                         static_cast<Gdiplus::REAL>(S(37, scale)),
                          static_cast<Gdiplus::REAL>(text_w + close_sz),
                          static_cast<Gdiplus::REAL>(S(44, scale)));
   g.DrawString(toast_body_.c_str(), -1, body_font, body_rc, &body_fmt, &sec_brush);
 
-  // Bottom Telegram-style progress bar
-  DWORD elapsed = GetTickCount() - toast_start_tick_;
-  float remain = 1.0f - (static_cast<float>(elapsed) / static_cast<float>(kToastInMs + kToastHoldMs));
-  if (remain < 0.0f) remain = 0.0f;
-  if (remain > 1.0f) remain = 1.0f;
-  int bar_h = S(3, scale);
-  int bar_w = static_cast<int>(std::lround(static_cast<float>(w) * remain));
-  g.FillRectangle(&accent_brush, 0, h - bar_h, bar_w, bar_h);
+  // Razor-thin bottom progress bar (pauses cleanly when hovered)
+  double remain = 1.0 - (toast_hold_elapsed_ms_ / kToastHoldMs);
+  if (remain < 0.0) remain = 0.0;
+  if (remain > 1.0) remain = 1.0;
+  const int bar_h = std::max(2, S(2, scale));
+  const int bar_w = static_cast<int>(std::lround(static_cast<double>(w) * remain));
+  if (bar_w > 0) {
+    Gdiplus::SolidBrush bar_brush(toast_is_error_
+        ? Gdiplus::Color(220, 239, 68, 68)
+        : Gdiplus::Color(200, 250, 250, 250));
+    g.FillRectangle(&bar_brush, 0, h - bar_h, bar_w, bar_h);
+  }
 }
 
 // ============================================================================
