@@ -247,8 +247,7 @@ class AppleEmojiComposerOverlay extends StatelessWidget {
                           final caretOffset =
                               painter.getOffsetForCaret(caretPos, Rect.zero);
                           final caretHeight =
-                              painter.getFullHeightForCaret(caretPos, Rect.zero) ??
-                                  boxH;
+                              painter.getFullHeightForCaret(caretPos, Rect.zero);
                           final left = contentPadding.left +
                               box.left +
                               (boxW - drawSize) / 2.0;
