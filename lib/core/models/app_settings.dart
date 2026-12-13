@@ -16,8 +16,9 @@ class AppSettings {
     this.autoGameDetect = true,
     this.autoIdleEnabled = true,
     this.autoIdleMinutes = 10,
-    this.notificationsEnabled = false,
+    this.notificationsEnabled = true,
     this.soundEffectsEnabled = true,
+    this.closeActionPreference = 'ask',
     this.proxySettings = const ProxySettings(),
   });
 
@@ -35,6 +36,8 @@ class AppSettings {
   final int autoIdleMinutes;
   final bool notificationsEnabled;
   final bool soundEffectsEnabled;
+  /// Behavior when clicking the window close button: `'ask'`, `'tray'`, or `'quit'`.
+  final String closeActionPreference;
   final ProxySettings proxySettings;
 
   bool get hasRelayUrl => relayUrl.trim().isNotEmpty;
@@ -55,6 +58,7 @@ class AppSettings {
     int? autoIdleMinutes,
     bool? notificationsEnabled,
     bool? soundEffectsEnabled,
+    String? closeActionPreference,
     ProxySettings? proxySettings,
   }) {
     return AppSettings(
@@ -72,6 +76,8 @@ class AppSettings {
       autoIdleMinutes: autoIdleMinutes ?? this.autoIdleMinutes,
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       soundEffectsEnabled: soundEffectsEnabled ?? this.soundEffectsEnabled,
+      closeActionPreference:
+          closeActionPreference ?? this.closeActionPreference,
       proxySettings: proxySettings ?? this.proxySettings,
     );
   }

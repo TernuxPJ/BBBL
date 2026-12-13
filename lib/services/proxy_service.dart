@@ -38,6 +38,49 @@ class ProxyService {
   ProxyService._();
 
   static final Random _rng = Random.secure();
+  static ProxyEntry? _cachedSystemProxy;
+  static DateTime? _cachedSystemProxyAt;
+
+  /// Downloads binary media bytes with live progress reporting (supports direct + HTTP/HTTPS proxy).
+  static Future<Uint8List> downloadBytesWithProgress(
+    Uri uri,
+    ProxySettings settings, {
+    void Function(int received, int total)? onProgress,
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    try {
+      if (settings.mode == ProxyMode.system) {
+        final sysProxy = await _detectSystemProxy();
+        if (sysProxy != null && sysProxy.type != ProxyType.socks5 && sysProxy.type != ProxyType.cfCleanIp) {
+          client.findProxy = (_) => 'PROXY ${sysProxy.host}:${sysProxy.port}';
+        }
+      } else if (settings.mode == ProxyMode.custom) {
+        final active = settings.activeProxy;
+        if (active != null && active.type == ProxyType.http) {
+          client.findProxy = (_) => 'PROXY ${active.host}:${active.port}';
+        }
+      }
+
+      final req = await client.getUrl(uri).timeout(timeout);
+      req.headers.set('User-Agent', 'BBBL-Desktop/1.0');
+      final resp = await req.close().timeout(timeout);
+      if (resp.statusCode != 200) {
+        throw HttpException('Media download failed (HTTP ${resp.statusCode})');
+      }
+      final total = resp.contentLength > 0 ? resp.contentLength : 0;
+      final builder = BytesBuilder(copy: false);
+      int received = 0;
+      await for (final chunk in resp.timeout(timeout)) {
+        builder.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total > 0 ? total : received);
+      }
+      return builder.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   /// Returns a human-readable label for the current active proxy route.
   static String describeRoute(ProxySettings settings) {
@@ -395,6 +438,18 @@ class ProxyService {
   }
 
   static Future<ProxyEntry?> _detectSystemProxy() async {
+    final now = DateTime.now();
+    if (_cachedSystemProxyAt != null &&
+        now.difference(_cachedSystemProxyAt!).inSeconds < 15) {
+      return _cachedSystemProxy;
+    }
+    final detected = await _detectSystemProxyUncached();
+    _cachedSystemProxy = detected;
+    _cachedSystemProxyAt = now;
+    return detected;
+  }
+
+  static Future<ProxyEntry?> _detectSystemProxyUncached() async {
     for (final key in const [
       'ALL_PROXY',
       'HTTPS_PROXY',

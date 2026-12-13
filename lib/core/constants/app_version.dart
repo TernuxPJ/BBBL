@@ -5,6 +5,6 @@ class BbblVersion {
 
   static const String version = String.fromEnvironment(
     'BBBL_VERSION',
-    defaultValue: '1.0.3',
+    defaultValue: '1.0.33',
   );
 }

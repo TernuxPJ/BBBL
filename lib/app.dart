@@ -20,9 +20,11 @@ import 'widgets/bbbl_toast.dart';
 import 'widgets/close_action_dialog.dart';
 import 'widgets/custom_title_bar.dart';
 
-/// Root BBBL MaterialApp with custom titlebar, OryvexVPN-style close modal,
-/// independent native Win32 taskbar tray popover (never touches/closes the main window),
-/// and independent native Win32 Telegram Desktop-style floating notifications.
+/// Root BBBL MaterialApp with custom titlebar, monochrome close modal with
+/// remembered preference, strict tray read-receipt gating, and native Win32 overlays.
+///
+/// NOTE: [BbblApp] intentionally does NOT listen to [AppController] at the
+/// [MaterialApp] level so high-frequency chat/presence updates never rebuild the root navigator.
 class BbblApp extends StatefulWidget {
   const BbblApp({super.key, required this.controller});
 
@@ -34,22 +36,7 @@ class BbblApp extends StatefulWidget {
 
 class _BbblAppState extends State<BbblApp> {
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_onStateChanged);
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_onStateChanged);
-    super.dispose();
-  }
-
-  void _onStateChanged() {
-    if (mounted) setState(() {});
-  }
+  late final ThemeData _theme = BbblTheme.build();
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +44,7 @@ class _BbblAppState extends State<BbblApp> {
       navigatorKey: _navKey,
       title: 'BBBL',
       debugShowCheckedModeBanner: false,
-      theme: BbblTheme.build(),
+      theme: _theme,
       home: _BbblHomeShell(
         controller: widget.controller,
         navigatorKey: _navKey,
@@ -85,17 +72,33 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   bool _isQuitting = false;
   int? _lastNativeToastId;
   String _lastTraySignature = '';
+  int _lastUnreadTooltipCount = -1;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onControllerUpdated);
+    widget.controller.unreadCountNotifier.addListener(_onUnreadCountChanged);
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       windowManager.addListener(this);
       trayManager.addListener(this);
       _initSystemTray();
       _bindNativeOverlays();
     }
+  }
+
+  void _onUnreadCountChanged() {
+    final unread = widget.controller.unreadCountNotifier.value;
+    if (unread == _lastUnreadTooltipCount) return;
+    _lastUnreadTooltipCount = unread;
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      unawaited(
+        trayManager
+            .setToolTip(unread > 0 ? 'BBBL ($unread unread)' : 'BBBL')
+            .catchError((_) {}),
+      );
+    }
+    _syncNativeTrayState(force: true);
   }
 
   void _bindNativeOverlays() {
@@ -186,6 +189,7 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerUpdated);
+    widget.controller.unreadCountNotifier.removeListener(_onUnreadCountChanged);
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       windowManager.removeListener(this);
       trayManager.removeListener(this);
@@ -196,11 +200,8 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   void _onControllerUpdated() {
     if (!Platform.isWindows) return;
 
-    // 1. Live-refresh the native tray popover if it's open
     _syncNativeTrayState();
 
-    // 2. Always show independent Telegram Desktop-style native floating notification
-    //    (works identically whether BBBL is open, minimized, or hidden in the system tray!)
     final toast = widget.controller.activeToast;
     if (toast != null && toast.id != _lastNativeToastId) {
       _lastNativeToastId = toast.id;
@@ -218,7 +219,12 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
 
   String _traySubtitle() {
     final c = widget.controller;
+    final unread = c.unreadCount;
     final friend = c.friendPresence;
+    if (unread > 0) {
+      final who = friend?.displayName ?? 'Partner';
+      return '$unread unread · $who';
+    }
     if (friend != null) {
       return '${friend.displayName} · ${friend.status.label}';
     }
@@ -234,7 +240,8 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     final autoGameDetect = c.settings.autoGameDetect;
     final notificationsEnabled = c.settings.notificationsEnabled;
 
-    final sig = '$connected|$subtitle|$statusLabel|$roomCode|$autoGameDetect|$notificationsEnabled';
+    final sig =
+        '$connected|$subtitle|$statusLabel|$roomCode|$autoGameDetect|$notificationsEnabled';
     if (!force && sig == _lastTraySignature) return;
     _lastTraySignature = sig;
 
@@ -255,22 +262,30 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
 
   @override
   void onWindowFocus() {
-    widget.controller.setWindowActive(true);
+    widget.controller.setWindowState(
+      visible: true,
+      focused: true,
+      inTray: false,
+    );
   }
 
   @override
   void onWindowBlur() {
-    widget.controller.setWindowActive(false);
+    widget.controller.setWindowState(focused: false);
   }
 
   @override
   void onWindowMinimize() {
-    widget.controller.setWindowActive(false);
+    widget.controller.setWindowState(visible: false, focused: false);
   }
 
   @override
   void onWindowRestore() {
-    widget.controller.setWindowActive(true);
+    widget.controller.setWindowState(
+      visible: true,
+      focused: true,
+      inTray: false,
+    );
   }
 
   @override
@@ -296,7 +311,11 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   }
 
   Future<void> _hideToTray() async {
-    widget.controller.setWindowActive(false);
+    widget.controller.setWindowState(
+      visible: false,
+      focused: false,
+      inTray: true,
+    );
     await windowManager.hide();
     await windowManager.setSkipTaskbar(true);
   }
@@ -308,7 +327,16 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     }
     await windowManager.show();
     await windowManager.focus();
-    widget.controller.setWindowActive(true);
+    // Small microtask delay so OS foreground HWND updates before flushing read receipts
+    Future<void>.delayed(const Duration(milliseconds: 60), () {
+      if (mounted) {
+        widget.controller.setWindowState(
+          visible: true,
+          focused: true,
+          inTray: false,
+        );
+      }
+    });
   }
 
   Future<void> _quitCompletely() async {
@@ -328,14 +356,35 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   }
 
   Future<void> _handleCloseRequest() async {
+    final pref = widget.controller.settings.closeActionPreference;
+    if (pref == 'tray') {
+      await _hideToTray();
+      return;
+    }
+    if (pref == 'quit') {
+      await _quitCompletely();
+      return;
+    }
+
     if (_closeDialogOpen) return;
     final ctx = widget.navigatorKey.currentContext ?? context;
     _closeDialogOpen = true;
-    final choice = await showBbblCloseDialog(ctx);
+    final result = await showBbblCloseDialog(ctx);
     _closeDialogOpen = false;
-    if (!mounted) return;
+    if (!mounted || result == null) return;
 
-    switch (choice) {
+    if (result.rememberChoice) {
+      final savedPref = result.choice == CloseDialogChoice.minimizeToTray
+          ? 'tray'
+          : (result.choice == CloseDialogChoice.quitApp ? 'quit' : 'ask');
+      if (savedPref != 'ask') {
+        await widget.controller.updateSettings(
+          widget.controller.settings.copyWith(closeActionPreference: savedPref),
+        );
+      }
+    }
+
+    switch (result.choice) {
       case CloseDialogChoice.minimizeToTray:
         await _hideToTray();
         break;
@@ -343,7 +392,6 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
         await _quitCompletely();
         break;
       case CloseDialogChoice.cancel:
-      case null:
         break;
     }
   }
@@ -360,85 +408,89 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   Widget build(BuildContext context) {
     final c = widget.controller;
 
-    return Scaffold(
-      backgroundColor: BbblColors.bg,
-      body: BbblAmbientCanvas(
-        child: Column(
-          children: [
-            // Custom frameless Obsidian TitleBar with custom Min / Max / Close controls
-            CustomTitleBar(
-              controller: c,
-              onRequestClose: _handleCloseRequest,
-            ),
-            Expanded(
-              child: !c.initialized
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: Image.asset(
-                              'assets/branding/bbbl_logo.png',
-                              width: 64,
-                              height: 64,
-                            ),
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: BbblColors.bg,
+          body: BbblAmbientCanvas(
+            child: Column(
+              children: [
+                CustomTitleBar(
+                  controller: c,
+                  onRequestClose: _handleCloseRequest,
+                ),
+                Expanded(
+                  child: !c.initialized
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: Image.asset(
+                                  'assets/branding/bbbl_logo.png',
+                                  width: 64,
+                                  height: 64,
+                                  cacheWidth: 128,
+                                  cacheHeight: 128,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  color: BbblColors.textPrimary,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 16),
-                          const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.4,
-                              color: BbblColors.accentCyan,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : Stack(
-                      children: [
-                        Row(
+                        )
+                      : Stack(
                           children: [
-                            PresenceSidebar(
-                              controller: c,
-                              onOpenSettings: () => _openAnimatedDialog(
-                                SettingsModal(controller: c),
-                              ),
-                              onOpenSchedules: () => _openAnimatedDialog(
-                                SchedulesDrawer(controller: c),
-                              ),
-                            ),
-                            Expanded(
-                              child: ChatPanel(
-                                controller: c,
-                                onOpenSettings: () => _openAnimatedDialog(
-                                  SettingsModal(controller: c),
+                            Row(
+                              children: [
+                                PresenceSidebar(
+                                  controller: c,
+                                  onOpenSettings: () => _openAnimatedDialog(
+                                    SettingsModal(controller: c),
+                                  ),
+                                  onOpenSchedules: () => _openAnimatedDialog(
+                                    SchedulesDrawer(controller: c),
+                                  ),
                                 ),
-                                onOpenProxy: () => _openAnimatedDialog(
-                                  ProxySettingsDialog(controller: c),
+                                Expanded(
+                                  child: ChatPanel(
+                                    controller: c,
+                                    onOpenSettings: () => _openAnimatedDialog(
+                                      SettingsModal(controller: c),
+                                    ),
+                                    onOpenProxy: () => _openAnimatedDialog(
+                                      ProxySettingsDialog(controller: c),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (!Platform.isWindows)
+                              Positioned(
+                                bottom: 18,
+                                right: 18,
+                                child: BbblToast(
+                                  notice: c.activeToast,
+                                  onDismiss: c.dismissToast,
                                 ),
                               ),
-                            ),
                           ],
                         ),
-
-                        // Non-Windows fallback inline toast (Windows uses independent native Win32 desktop toast)
-                        if (!Platform.isWindows)
-                          Positioned(
-                            bottom: 18,
-                            right: 18,
-                            child: BbblToast(
-                              notice: c.activeToast,
-                              onDismiss: c.dismissToast,
-                            ),
-                          ),
-                      ],
-                    ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }

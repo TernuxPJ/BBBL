@@ -9,7 +9,7 @@
     navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
   }
 
-  const FALLBACK_VERSION = 'v1.0.31';
+  const FALLBACK_VERSION = 'v1.0.32';
   const RELEASE_MANIFEST = './release.json';
   const RELEASES_URL = '#download';
 

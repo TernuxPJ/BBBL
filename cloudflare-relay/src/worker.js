@@ -47,8 +47,10 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'bbbl-relay',
-        version: '1.2.0',
+        version: '1.3.0',
         chunked_snapshot: true,
+        chunked_media: true,
+        max_media_bytes: 10 * 1024 * 1024,
         single_room_lock: true,
         max_users_per_room: 2,
         storage_engine: 'durable-object-sqlite',
@@ -63,7 +65,7 @@ export default {
 
     const roomCode = normalizeRoomCode(url.searchParams.get('room'));
 
-    if (path === '/stats' || path === '/ws') {
+    if (path === '/stats' || path === '/ws' || path === '/media') {
       const lock = await checkWorkerRoomLock(env, roomCode);
       if (!lock.ok) {
         return jsonResponse(
@@ -90,6 +92,16 @@ export default {
       return jsonResponse(data, res.status);
     }
 
+    if (path === '/media') {
+      const forwardUrl = new URL(request.url);
+      forwardUrl.pathname = '/media';
+      forwardUrl.searchParams.set('room', roomCode);
+      const res = await stub.fetch(forwardUrl.toString(), { method: 'GET' });
+      const headers = new Headers(res.headers);
+      Object.entries(CORS_HEADERS).forEach(([k, v]) => headers.set(k, v));
+      return new Response(res.body, { status: res.status, headers });
+    }
+
     if (path === '/ws') {
       if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') {
         return jsonResponse({ ok: false, error: 'Expected WebSocket Upgrade header on /ws.' }, 426);
@@ -100,6 +112,13 @@ export default {
       return stub.fetch(new Request(forwardUrl.toString(), request));
     }
 
-    return jsonResponse({ ok: false, error: 'Not Found', endpoints: ['/health', '/ws?room=CODE', '/stats?room=CODE'] }, 404);
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'Not Found',
+        endpoints: ['/health', '/ws?room=CODE', '/stats?room=CODE', '/media?room=CODE&id=MEDIA_ID'],
+      },
+      404
+    );
   },
 };

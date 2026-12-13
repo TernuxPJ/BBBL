@@ -40,18 +40,61 @@ typedef _GetCursorPosDart = int Function(Pointer<_WinPoint> lpPoint);
 typedef _GetDpiForSystemNative = Uint32 Function();
 typedef _GetDpiForSystemDart = int Function();
 
-/// Native Win32 geometry helper for pixel-accurate positioning of the
-/// OryvexVPN-style taskbar tray popover and Telegram-style desktop toast window.
+typedef _GetForegroundWindowNative = IntPtr Function();
+typedef _GetForegroundWindowDart = int Function();
+
+typedef _GetWindowThreadProcessIdNative = Uint32 Function(
+  IntPtr hWnd,
+  Pointer<Uint32> lpdwProcessId,
+);
+typedef _GetWindowThreadProcessIdDart = int Function(
+  int hWnd,
+  Pointer<Uint32> lpdwProcessId,
+);
+
+typedef _GetCurrentProcessIdNative = Uint32 Function();
+typedef _GetCurrentProcessIdDart = int Function();
+
+typedef _IsWindowVisibleNative = Int32 Function(IntPtr hWnd);
+typedef _IsWindowVisibleDart = int Function(int hWnd);
+
+typedef _IsIconicNative = Int32 Function(IntPtr hWnd);
+typedef _IsIconicDart = int Function(int hWnd);
+
+/// Native Win32 geometry and foreground-focus helper for pixel-accurate positioning
+/// of the taskbar tray popover, desktop notifications, and strict read-receipt gating.
 class Win32DesktopHelper {
   Win32DesktopHelper._();
 
   static const int _spiGetWorkArea = 0x0030;
 
-  static double _dpiScale() {
-    if (!Platform.isWindows) return 1.0;
+  static DynamicLibrary? _user32Lib;
+  static DynamicLibrary? _kernel32Lib;
+
+  static DynamicLibrary? _getUser32() {
+    if (!Platform.isWindows) return null;
     try {
-      final user32 = DynamicLibrary.open('user32.dll');
-      final getDpi = user32.lookupFunction<_GetDpiForSystemNative, _GetDpiForSystemDart>(
+      return _user32Lib ??= DynamicLibrary.open('user32.dll');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DynamicLibrary? _getKernel32() {
+    if (!Platform.isWindows) return null;
+    try {
+      return _kernel32Lib ??= DynamicLibrary.open('kernel32.dll');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static double _dpiScale() {
+    final user32 = _getUser32();
+    if (user32 == null) return 1.0;
+    try {
+      final getDpi = user32
+          .lookupFunction<_GetDpiForSystemNative, _GetDpiForSystemDart>(
         'GetDpiForSystem',
       );
       final dpi = getDpi();
@@ -60,17 +103,56 @@ class Win32DesktopHelper {
     return 1.0;
   }
 
+  /// Returns `true` ONLY if a visible, non-minimized window belonging to THIS
+  /// BBBL process is currently the OS foreground window.
+  /// Used to guarantee read receipts are never sent while minimized to tray or
+  /// while another application has focus.
+  static bool isAppWindowForegroundAndVisible() {
+    if (!Platform.isWindows) return true;
+    final user32 = _getUser32();
+    final kernel32 = _getKernel32();
+    if (user32 == null || kernel32 == null) return false;
+    final pidPtr = calloc<Uint32>();
+    try {
+      final getFg = user32.lookupFunction<_GetForegroundWindowNative,
+          _GetForegroundWindowDart>('GetForegroundWindow');
+      final fgHwnd = getFg();
+      if (fgHwnd == 0) return false;
+
+      final isVisible = user32
+          .lookupFunction<_IsWindowVisibleNative, _IsWindowVisibleDart>(
+        'IsWindowVisible',
+      );
+      if (isVisible(fgHwnd) == 0) return false;
+
+      final isIconic =
+          user32.lookupFunction<_IsIconicNative, _IsIconicDart>('IsIconic');
+      if (isIconic(fgHwnd) != 0) return false;
+
+      final getWinPid = user32.lookupFunction<_GetWindowThreadProcessIdNative,
+          _GetWindowThreadProcessIdDart>('GetWindowThreadProcessId');
+      getWinPid(fgHwnd, pidPtr);
+
+      final getCurPid = kernel32.lookupFunction<_GetCurrentProcessIdNative,
+          _GetCurrentProcessIdDart>('GetCurrentProcessId');
+      return pidPtr.value == getCurPid();
+    } catch (_) {
+      return false;
+    } finally {
+      calloc.free(pidPtr);
+    }
+  }
+
   /// Returns the primary monitor's logical work area (excluding the Windows taskbar).
   static Rect getWorkAreaLogical() {
-    if (!Platform.isWindows) {
+    final user32 = _getUser32();
+    if (user32 == null) {
       return const Rect.fromLTWH(0, 0, 1920, 1040);
     }
     final rectPtr = calloc<_WinRect>();
     try {
-      final user32 = DynamicLibrary.open('user32.dll');
-      final spi = user32.lookupFunction<_SystemParametersInfoWNative, _SystemParametersInfoWDart>(
-        'SystemParametersInfoW',
-      );
+      final spi = user32.lookupFunction<_SystemParametersInfoWNative,
+          _SystemParametersInfoWDart>('SystemParametersInfoW');
       final ok = spi(_spiGetWorkArea, 0, rectPtr.cast<Void>(), 0);
       if (ok != 0) {
         final scale = _dpiScale();
@@ -90,11 +172,12 @@ class Win32DesktopHelper {
 
   /// Returns the current cursor position in logical pixels.
   static Offset? getCursorLogical() {
-    if (!Platform.isWindows) return null;
+    final user32 = _getUser32();
+    if (user32 == null) return null;
     final ptPtr = calloc<_WinPoint>();
     try {
-      final user32 = DynamicLibrary.open('user32.dll');
-      final getCursor = user32.lookupFunction<_GetCursorPosNative, _GetCursorPosDart>(
+      final getCursor = user32
+          .lookupFunction<_GetCursorPosNative, _GetCursorPosDart>(
         'GetCursorPos',
       );
       if (getCursor(ptPtr) != 0) {
@@ -108,7 +191,7 @@ class Win32DesktopHelper {
     return null;
   }
 
-  /// Calculates the exact OryvexVPN-style position right above the Windows taskbar / tray icon.
+  /// Calculates the exact position right above the Windows taskbar / tray icon.
   static Offset getTrayPopoverPosition(Size popoverSize) {
     final work = getWorkAreaLogical();
     final cursor = getCursorLogical();
@@ -116,7 +199,6 @@ class Win32DesktopHelper {
 
     double left;
     if (cursor != null) {
-      // Center horizontally over the clicked tray icon, clamped inside the work area
       left = cursor.dx - (popoverSize.width / 2);
       final minLeft = work.left + margin;
       final maxLeft = work.right - popoverSize.width - margin;
@@ -126,7 +208,6 @@ class Win32DesktopHelper {
       left = work.right - popoverSize.width - 14.0;
     }
 
-    // Place cleanly just above the taskbar (bottom of work area)
     double top = work.bottom - popoverSize.height - margin;
     if (top < work.top + margin) {
       top = work.top + margin;
@@ -139,8 +220,10 @@ class Win32DesktopHelper {
   static Offset getBottomRightToastPosition(Size toastSize) {
     final work = getWorkAreaLogical();
     const margin = 16.0;
-    final left = (work.right - toastSize.width - margin).clamp(work.left + margin, work.right);
-    final top = (work.bottom - toastSize.height - margin).clamp(work.top + margin, work.bottom);
+    final left = (work.right - toastSize.width - margin)
+        .clamp(work.left + margin, work.right);
+    final top = (work.bottom - toastSize.height - margin)
+        .clamp(work.top + margin, work.bottom);
     return Offset(left.toDouble(), top.toDouble());
   }
 }

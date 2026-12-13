@@ -14,6 +14,7 @@ using std::max;
 #include <memory>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 /// Independent native Win32 floating windows for:
@@ -44,6 +45,7 @@ class BbblNativeOverlay {
   void ToggleTrayPopover(const TrayState& state);
   void UpdateTrayPopover(const TrayState& state);
   void HideTrayPopover();
+  void NotifyFilesDropped(const std::vector<std::string>& paths);
 
  private:
   struct HitItem {
@@ -66,7 +68,7 @@ class BbblNativeOverlay {
     float alpha = 0.0f;
     RECT card_rect = {0, 0, 0, 0};
     RECT close_rect = {0, 0, 0, 0};
-    std::unique_ptr<Gdiplus::Bitmap> avatar_bmp;
+    std::shared_ptr<Gdiplus::Bitmap> avatar_bmp;
   };
 
   struct CachedFonts {
@@ -141,7 +143,10 @@ class BbblNativeOverlay {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   ULONG_PTR gdiplus_token_ = 0;
+  std::shared_ptr<Gdiplus::Bitmap> GetOrDecodeCachedAvatar(const std::string& data_uri);
   std::unique_ptr<Gdiplus::PrivateFontCollection> font_collection_;
+  std::vector<std::wstring> registered_font_paths_;
+  std::unordered_map<std::string, std::shared_ptr<Gdiplus::Bitmap>> avatar_cache_;
   CachedFonts fonts_;
   std::vector<std::pair<std::string, std::string>> pending_actions_;
   bool draining_actions_ = false;

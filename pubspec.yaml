@@ -1,7 +1,7 @@
 name: bbbl
 description: "BBBL — Private 2-person real-time desktop messenger with voice messages, live presence, proxy support, native game detection, and SQLite Cloudflare Durable Objects relay."
 publish_to: 'none'
-version: 1.0.3+1
+version: 1.0.33+33
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

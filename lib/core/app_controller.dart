@@ -1,8 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 import 'constants/protocol_constants.dart';
 import 'utils/formatters.dart';
+import 'utils/image_compressor.dart';
 import 'models/app_settings.dart';
 import 'models/chat_message.dart';
 import 'models/storage_stats.dart';
@@ -12,7 +18,9 @@ import '../services/audio_stt_service.dart';
 import '../services/cloudflare_deployer.dart';
 import '../services/game_detector_service.dart';
 import '../services/notification_service.dart';
+import '../services/proxy_service.dart';
 import '../services/storage_service.dart';
+import '../services/win32_desktop_helper.dart';
 import '../services/ws_service.dart';
 
 class ToastNotice {
@@ -52,6 +60,8 @@ class AppController extends ChangeNotifier {
         _gameDetector = gameDetector ?? GameDetectorService(),
         _audioStt = audioStt ?? AudioSttService(),
         _notifications = notifications ?? NotificationService();
+
+  static const _uuid = Uuid();
 
   final StorageService _storage;
   final WsService _ws;
@@ -122,17 +132,90 @@ class AppController extends ChangeNotifier {
   Timer? _syncWatchdogTimer;
   Timer? _syncWatchdogRetryTimer;
   bool _snapshotReceived = false;
-  bool _isWindowVisibleAndFocused = true;
-  bool get isWindowActive => _isWindowVisibleAndFocused;
 
-  void setWindowActive(bool active) {
-    if (_isWindowVisibleAndFocused == active) return;
-    _isWindowVisibleAndFocused = active;
-    if (active) {
+  // Strict 4-condition read-receipt gating state (Phase 4)
+  bool _isWindowVisible = true;
+  bool _isWindowFocused = true;
+  bool _isInTray = false;
+  bool _isChatAtBottom = true;
+
+  bool get isWindowVisible => _isWindowVisible;
+  bool get isWindowFocused => _isWindowFocused;
+  bool get isInTray => _isInTray;
+  bool get isChatAtBottom => _isChatAtBottom;
+  bool get isWindowActive =>
+      _isWindowVisible && _isWindowFocused && !_isInTray;
+
+  /// Read receipts are ONLY allowed when the window is visible (not in tray / not minimized),
+  /// actively focused at the OS level, and the chat view is scrolled to the bottom.
+  bool get canMarkMessagesRead =>
+      _isWindowVisible &&
+      _isWindowFocused &&
+      !_isInTray &&
+      _isChatAtBottom &&
+      Win32DesktopHelper.isAppWindowForegroundAndVisible();
+
+  /// Dedicated ValueNotifiers for zero-jank UI updates (Phase 5 & Phase 6)
+  final ValueNotifier<int> unreadCountNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<List<PendingMediaUpload>> pendingUploadsNotifier =
+      ValueNotifier<List<PendingMediaUpload>>(const <PendingMediaUpload>[]);
+  final ValueNotifier<Map<String, MediaDownloadState>> downloadsNotifier =
+      ValueNotifier<Map<String, MediaDownloadState>>(
+    const <String, MediaDownloadState>{},
+  );
+
+  // Active upload cancellation flags & in-flight download dedup
+  final Set<String> _cancelledUploadIds = <String>{};
+  final Set<String> _inFlightDownloads = <String>{};
+  final Map<String, Uint8List> _sentLocalBytesByClientId = <String, Uint8List>{};
+
+  int get unreadCount => unreadCountNotifier.value;
+
+  void setWindowState({
+    bool? visible,
+    bool? focused,
+    bool? inTray,
+  }) {
+    final nextVisible = visible ?? _isWindowVisible;
+    final nextFocused = focused ?? _isWindowFocused;
+    final nextInTray = inTray ?? _isInTray;
+
+    final trayChanged = nextInTray != _isInTray;
+    final changed = nextVisible != _isWindowVisible ||
+        nextFocused != _isWindowFocused ||
+        trayChanged;
+
+    _isWindowVisible = nextVisible;
+    _isWindowFocused = nextFocused;
+    _isInTray = nextInTray;
+
+    if (trayChanged) {
+      _gameDetector.setBackgroundMode(_isInTray);
+    }
+
+    if (changed && canMarkMessagesRead) {
       _markUnreadFriendMessages();
     }
   }
-  final List<StreamSubscription<dynamic>> _subs = <StreamSubscription<dynamic>>[];
+
+  void setWindowActive(bool active) {
+    setWindowState(
+      visible: active ? true : _isWindowVisible,
+      focused: active,
+      inTray: active ? false : _isInTray,
+    );
+  }
+
+  void setChatAtBottom(bool atBottom) {
+    if (_isChatAtBottom == atBottom) return;
+    _isChatAtBottom = atBottom;
+    if (canMarkMessagesRead) {
+      _markUnreadFriendMessages();
+    }
+  }
+
+  final List<StreamSubscription<dynamic>> _subs =
+      <StreamSubscription<dynamic>>[];
 
   UserPresence get selfPresence {
     for (final p in _peers) {
@@ -187,6 +270,20 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void _recomputeUnreadCount() {
+    final count = _messages
+        .where(
+          (m) =>
+              !_hiddenMessageIds.contains(m.id) &&
+              m.senderId != _settings.userId &&
+              !m.readBy.contains(_settings.userId),
+        )
+        .length;
+    if (unreadCountNotifier.value != count) {
+      unreadCountNotifier.value = count;
+    }
+  }
+
   void _bindStreams() {
     _subs.add(_ws.stateStream.listen((state) {
       _connectionState = state;
@@ -217,7 +314,8 @@ class AppController extends ChangeNotifier {
       _storageStats = snap.storageStats;
       if (_pendingDeleteIds.isNotEmpty) {
         final serverIds = snap.messages.map((m) => m.id).toSet();
-        final confirmedGone = _pendingDeleteIds.where((id) => !serverIds.contains(id)).toList();
+        final confirmedGone =
+            _pendingDeleteIds.where((id) => !serverIds.contains(id)).toList();
         if (confirmedGone.isNotEmpty) {
           _pendingDeleteIds.removeAll(confirmedGone);
           unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
@@ -228,23 +326,30 @@ class AppController extends ChangeNotifier {
           }
         }
       }
+      _recomputeUnreadCount();
       _markUnreadFriendMessages();
-      final running = _settings.autoGameDetect ? _gameDetector.scanNow() : null;
-      if (running != null) {
-        _applyAutoGame(running);
-      } else {
-        final cur = selfPresence;
-        final noteLower = cur.customNote.trim().toLowerCase();
-        final isStaleFalseGame = noteLower.contains('last man standing') ||
-            (cur.location == 'In Game' && noteLower.startsWith('playing '));
-        if (isStaleFalseGame) {
-          _inAutoGame = false;
-          updatePresence(
-            status: cur.status == PresenceStatus.gaming ? PresenceStatus.online : cur.status,
-            location: 'At Desk',
-            customNote: '',
-          );
-        }
+
+      if (_settings.autoGameDetect) {
+        unawaited(_gameDetector.scanNowAsync().then((running) {
+          if (running != null) {
+            _applyAutoGame(running);
+          } else {
+            final cur = selfPresence;
+            final noteLower = cur.customNote.trim().toLowerCase();
+            final isStaleFalseGame = noteLower.contains('last man standing') ||
+                (cur.location == 'In Game' && noteLower.startsWith('playing '));
+            if (isStaleFalseGame) {
+              _inAutoGame = false;
+              updatePresence(
+                status: cur.status == PresenceStatus.gaming
+                    ? PresenceStatus.online
+                    : cur.status,
+                location: 'At Desk',
+                customNote: '',
+              );
+            }
+          }
+        }));
       }
       notifyListeners();
     }));
@@ -264,6 +369,7 @@ class AppController extends ChangeNotifier {
       }
       if (changed) {
         _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+        _recomputeUnreadCount();
         _markUnreadFriendMessages();
         notifyListeners();
       }
@@ -282,12 +388,28 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     }));
 
-    _subs.add(_ws.messageStream.listen((msg) {
+    _subs.add(_ws.messageStream.listen((incoming) {
+      final msg = incoming.message;
+      final clientId = incoming.clientId;
+
+      // Reconcile optimistic upload bubble if this message came from our upload
+      if (clientId != null && clientId.isNotEmpty) {
+        _removePendingUpload(clientId);
+        final localBytes = _sentLocalBytesByClientId.remove(clientId);
+        if (localBytes != null && msg.isMediaRef) {
+          unawaited(_cacheBytesForMessage(msg, localBytes));
+        }
+      }
+
       if (_messages.any((m) => m.id == msg.id)) return;
       _messages.add(msg);
       if (_messages.length > BbblConstants.maxHistoryMessages) {
-        _messages.removeRange(0, _messages.length - BbblConstants.maxHistoryMessages);
+        _messages.removeRange(
+          0,
+          _messages.length - BbblConstants.maxHistoryMessages,
+        );
       }
+
       if (msg.senderId != _settings.userId) {
         _ensurePartnerHydrated(
           userId: msg.senderId,
@@ -295,17 +417,19 @@ class AppController extends ChangeNotifier {
           lastSeen: msg.timestamp,
         );
         _friendIsTyping = false;
-        if (_isWindowVisibleAndFocused) {
+
+        // STRICT READ-RECEIPT GATE (Phase 4):
+        // Never mark seen while minimized to tray, unfocused, or scrolled away.
+        if (canMarkMessagesRead) {
           _ws.markMessagesRead([msg.id]);
         }
+        _recomputeUnreadCount();
+
         final friend = friendPresence;
-        final preview = msg.hasAudio
-            ? 'Voice message (${msg.audioDurationSeconds}s)'
-            : (msg.hasFile
-                ? 'Sent a file: ${msg.fileName}'
-                : (msg.hasText ? msg.body : 'Sent a photo'));
+        final preview = msg.previewText;
 
         if (_settings.notificationsEnabled) {
+          // Only show in-app toast if window is visible, and always show system toast when unfocused/in tray
           showToast(
             title: msg.senderName,
             message: preview,
@@ -315,13 +439,18 @@ class AppController extends ChangeNotifier {
             timestamp: msg.timestamp,
           );
           _notifications.showSystemToast(
-            title: '${msg.senderName} • BBBL',
+            title: msg.senderName,
             body: preview,
             playSound: _settings.soundEffectsEnabled,
             urgent: false,
           );
         } else if (_settings.soundEffectsEnabled) {
           _notifications.playChime(urgent: false);
+        }
+
+        // Auto-prefetch small incoming image or voice note refs so playback/thumbnails feel instant
+        if (msg.isMediaRef && (msg.hasImage || msg.hasAudio)) {
+          unawaited(downloadMediaForMessage(msg));
         }
       }
       notifyListeners();
@@ -344,10 +473,11 @@ class AppController extends ChangeNotifier {
       if (_pendingDeleteIds.remove(msgId)) {
         unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
       }
+      _recomputeUnreadCount();
       if (_messages.length != before) notifyListeners();
     }));
 
-        _subs.add(_ws.messagesReadStream.listen((ev) {
+    _subs.add(_ws.messagesReadStream.listen((ev) {
       var changed = false;
       for (var i = 0; i < _messages.length; i++) {
         final m = _messages[i];
@@ -356,7 +486,10 @@ class AppController extends ChangeNotifier {
           changed = true;
         }
       }
-      if (changed) notifyListeners();
+      if (changed) {
+        _recomputeUnreadCount();
+        notifyListeners();
+      }
     }));
 
     _subs.add(_ws.typingStream.listen((ev) {
@@ -384,7 +517,8 @@ class AppController extends ChangeNotifier {
         _schedules.add(schedule);
       }
       _schedules.sort((a, b) => a.scheduledFor.compareTo(b.scheduledFor));
-      if (schedule.createdBy != _settings.userId && _settings.notificationsEnabled) {
+      if (schedule.createdBy != _settings.userId &&
+          _settings.notificationsEnabled) {
         final endLabel = BbblFormatters.formatEndsIn(schedule.scheduledFor);
         showToast(
           title: 'Task • ${schedule.title}',
@@ -444,7 +578,11 @@ class AppController extends ChangeNotifier {
     _subs.add(_ws.roomFullStream.listen((ev) {
       _roomFullEvent = ev;
       _connectionState = WsConnectionState.roomFull;
-      showToast(title: 'Room Full (${ev.roomCode})', message: ev.message, isError: true);
+      showToast(
+        title: 'Room Full (${ev.roomCode})',
+        message: ev.message,
+        isError: true,
+      );
       notifyListeners();
     }));
 
@@ -455,8 +593,12 @@ class AppController extends ChangeNotifier {
         _pendingDeleteIds.clear();
         unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
       }
+      _recomputeUnreadCount();
       _storageStats = stats;
-      showToast(title: 'History Cleared', message: 'All room messages have been cleared.');
+      showToast(
+        title: 'History Cleared',
+        message: 'All room messages have been cleared.',
+      );
       notifyListeners();
     }));
 
@@ -496,8 +638,9 @@ class AppController extends ChangeNotifier {
   void _applyAutoGame(String gameName) {
     if (!_inAutoGame) {
       final cur = selfPresence;
-      _preAutoStatus =
-          cur.status == PresenceStatus.gaming ? PresenceStatus.online : cur.status;
+      _preAutoStatus = cur.status == PresenceStatus.gaming
+          ? PresenceStatus.online
+          : cur.status;
       _preAutoLocation = cur.location == 'In Game' ? 'At Desk' : cur.location;
       _preAutoNote = cur.customNote;
       _inAutoGame = true;
@@ -510,9 +653,11 @@ class AppController extends ChangeNotifier {
   }
 
   void _onBackgroundTick() {
+    var shouldNotify = false;
     for (final s in _schedules) {
       if (s.isDue && !_alertedScheduleIds.contains(s.id)) {
         _alertedScheduleIds.add(s.id);
+        shouldNotify = true;
         showToast(title: 'Plan Due Now', message: s.title);
         if (_settings.notificationsEnabled) {
           _notifications.showSystemToast(
@@ -532,7 +677,9 @@ class AppController extends ChangeNotifier {
       final thresholdSecs = _settings.autoIdleMinutes * 60;
       final cur = selfPresence;
 
-      if (idleSecs >= thresholdSecs && !_inAutoIdle && cur.status == PresenceStatus.online) {
+      if (idleSecs >= thresholdSecs &&
+          !_inAutoIdle &&
+          cur.status == PresenceStatus.online) {
         _preAutoStatus = cur.status;
         _preAutoLocation = cur.location;
         _preAutoNote = cur.customNote;
@@ -542,6 +689,7 @@ class AppController extends ChangeNotifier {
           location: cur.location,
           customNote: cur.customNote,
         );
+        return;
       } else if (idleSecs < 20 && _inAutoIdle) {
         _inAutoIdle = false;
         updatePresence(
@@ -549,19 +697,38 @@ class AppController extends ChangeNotifier {
           location: _preAutoLocation,
           customNote: _preAutoNote,
         );
+        return;
       }
     }
-    notifyListeners();
+
+    // Only notify UI if visible or something actually changed (saves idle CPU when in tray)
+    if (shouldNotify || (!_isInTray && _schedules.isNotEmpty)) {
+      notifyListeners();
+    }
   }
 
   void _markUnreadFriendMessages() {
-    if (!_isWindowVisibleAndFocused) return;
+    if (!canMarkMessagesRead) return;
     final unreadIds = _messages
-        .where((m) => m.senderId != _settings.userId && !m.readBy.contains(_settings.userId))
+        .where(
+          (m) =>
+              !_hiddenMessageIds.contains(m.id) &&
+              m.senderId != _settings.userId &&
+              !m.readBy.contains(_settings.userId),
+        )
         .map((m) => m.id)
         .toList();
     if (unreadIds.isNotEmpty) {
       _ws.markMessagesRead(unreadIds);
+      // Optimistically mark locally so unread badge clears immediately on restore
+      for (var i = 0; i < _messages.length; i++) {
+        final m = _messages[i];
+        if (unreadIds.contains(m.id) && !m.readBy.contains(_settings.userId)) {
+          _messages[i] = m.copyWith(readBy: [...m.readBy, _settings.userId]);
+        }
+      }
+      _recomputeUnreadCount();
+      notifyListeners();
     }
   }
 
@@ -581,13 +748,19 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  Future<void> updateSettings(AppSettings updated, {bool reconnect = false}) async {
+  Future<void> updateSettings(
+    AppSettings updated, {
+    bool reconnect = false,
+  }) async {
     final prevGameDetect = _settings.autoGameDetect;
-    final relayOrRoomChanged = updated.relayUrl.trim() != _settings.relayUrl.trim() ||
-        updated.roomCode.trim().toUpperCase() != _settings.roomCode.trim().toUpperCase() ||
-        updated.displayName.trim() != _settings.displayName.trim();
+    final relayOrRoomChanged =
+        updated.relayUrl.trim() != _settings.relayUrl.trim() ||
+            updated.roomCode.trim().toUpperCase() !=
+                _settings.roomCode.trim().toUpperCase() ||
+            updated.displayName.trim() != _settings.displayName.trim();
     final avatarChanged = updated.avatarData != _settings.avatarData;
-    final proxyChanged = updated.proxySettings.toJsonString() != _settings.proxySettings.toJsonString();
+    final proxyChanged = updated.proxySettings.toJsonString() !=
+        _settings.proxySettings.toJsonString();
 
     _settings = updated;
     await _storage.saveSettings(updated);
@@ -601,7 +774,8 @@ class AppController extends ChangeNotifier {
 
     if (reconnect || relayOrRoomChanged || proxyChanged) {
       await connectRelay();
-    } else if (avatarChanged && _connectionState == WsConnectionState.connected) {
+    } else if (avatarChanged &&
+        _connectionState == WsConnectionState.connected) {
       final cur = selfPresence;
       _ws.updatePresence(
         status: cur.status,
@@ -615,7 +789,11 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void sendMessage({String body = '', String? imageData, ChatMessage? replyTo}) {
+  void sendMessage({
+    String body = '',
+    String? imageData,
+    ChatMessage? replyTo,
+  }) {
     if (_connectionState != WsConnectionState.connected) {
       showToast(
         title: 'Not Connected',
@@ -633,6 +811,583 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  // ===========================================================================
+  // Phase 6: Unified Voice, Image & File Sending with Live Upload Progress
+  // ===========================================================================
+
+  Future<void> sendVoiceMessageWithProgress({
+    required Uint8List wavBytes,
+    required int durationSeconds,
+    required List<double> waveform,
+    ChatMessage? replyTo,
+  }) async {
+    if (_connectionState != WsConnectionState.connected) {
+      showToast(
+        title: 'Not Connected',
+        message: 'Connect a Cloudflare Relay in Settings to send voice notes.',
+        isError: true,
+      );
+      return;
+    }
+    if (wavBytes.length > BbblConstants.maxMediaUploadBytes) {
+      showToast(
+        title: 'Voice Note Too Large',
+        message: 'Maximum voice message size is 10 MB.',
+        isError: true,
+      );
+      return;
+    }
+
+    final clientId = 'up_${_uuid.v4()}';
+    final item = PendingMediaUpload(
+      clientId: clientId,
+      kind: MediaTransferKind.voice,
+      senderId: _settings.userId,
+      senderName: _settings.displayName,
+      timestamp: DateTime.now().toUtc(),
+      fileName: 'voice_${DateTime.now().millisecondsSinceEpoch}.wav',
+      mimeType: 'audio/wav',
+      totalBytes: wavBytes.length,
+      transferredBytes: 0,
+      status: MediaTransferStatus.uploading,
+      body: ChatMessage.encodeVoiceMeta(durationSeconds, waveform),
+      rawBytes: wavBytes,
+      durationSeconds: durationSeconds,
+      waveform: waveform,
+      replyToId: replyTo?.id,
+      replyToSender: replyTo?.senderName,
+      replyToBody: replyTo?.previewText,
+    );
+    await _runMediaUpload(item);
+  }
+
+  Future<void> sendImageWithProgress({
+    required Uint8List rawBytes,
+    String fileName = 'photo.jpg',
+    String caption = '',
+    ChatMessage? replyTo,
+  }) async {
+    if (_connectionState != WsConnectionState.connected) {
+      showToast(
+        title: 'Not Connected',
+        message: 'Connect a Cloudflare Relay in Settings to send photos.',
+        isError: true,
+      );
+      return;
+    }
+
+    // Compress off the UI thread so chat stays at full FPS
+    final compressed = await ImageCompressor.compressChatPhotoBytesAsync(rawBytes);
+    final payloadBytes = compressed ?? rawBytes;
+    if (payloadBytes.length > BbblConstants.maxMediaUploadBytes) {
+      showToast(
+        title: 'Image Too Large',
+        message: 'Maximum image size is 10 MB.',
+        isError: true,
+      );
+      return;
+    }
+
+    final clientId = 'up_${_uuid.v4()}';
+    final item = PendingMediaUpload(
+      clientId: clientId,
+      kind: MediaTransferKind.image,
+      senderId: _settings.userId,
+      senderName: _settings.displayName,
+      timestamp: DateTime.now().toUtc(),
+      fileName: fileName.trim().isNotEmpty ? fileName.trim() : 'photo.jpg',
+      mimeType: compressed != null ? 'image/jpeg' : 'image/png',
+      totalBytes: payloadBytes.length,
+      transferredBytes: 0,
+      status: MediaTransferStatus.uploading,
+      body: caption.trim(),
+      rawBytes: payloadBytes,
+      previewBytes: payloadBytes,
+      caption: caption.trim(),
+      replyToId: replyTo?.id,
+      replyToSender: replyTo?.senderName,
+      replyToBody: replyTo?.previewText,
+    );
+    await _runMediaUpload(item);
+  }
+
+  Future<void> sendFileWithProgress({
+    required Uint8List rawBytes,
+    required String fileName,
+    required String mimeType,
+    String caption = '',
+    ChatMessage? replyTo,
+  }) async {
+    if (_connectionState != WsConnectionState.connected) {
+      showToast(
+        title: 'Not Connected',
+        message: 'Connect a Cloudflare Relay in Settings to send files.',
+        isError: true,
+      );
+      return;
+    }
+    if (rawBytes.length > BbblConstants.maxMediaUploadBytes) {
+      showToast(
+        title: 'File Too Large',
+        message: 'Maximum file size is 10 MB per attachment.',
+        isError: true,
+      );
+      return;
+    }
+
+    final safeName = fileName.trim().isNotEmpty ? fileName.trim() : 'file.bin';
+    final clientId = 'up_${_uuid.v4()}';
+    final item = PendingMediaUpload(
+      clientId: clientId,
+      kind: MediaTransferKind.file,
+      senderId: _settings.userId,
+      senderName: _settings.displayName,
+      timestamp: DateTime.now().toUtc(),
+      fileName: safeName,
+      mimeType: mimeType.trim().isNotEmpty
+          ? mimeType.trim()
+          : 'application/octet-stream',
+      totalBytes: rawBytes.length,
+      transferredBytes: 0,
+      status: MediaTransferStatus.uploading,
+      body: ChatMessage.encodeFileMeta(
+        name: safeName,
+        sizeBytes: rawBytes.length,
+        mime: mimeType,
+        caption: caption.trim(),
+      ),
+      rawBytes: rawBytes,
+      caption: caption.trim(),
+      replyToId: replyTo?.id,
+      replyToSender: replyTo?.senderName,
+      replyToBody: replyTo?.previewText,
+    );
+    await _runMediaUpload(item);
+  }
+
+  void cancelMediaUpload(String clientId) {
+    _cancelledUploadIds.add(clientId);
+    _ws.sendMediaUploadCancel(clientId);
+    _sentLocalBytesByClientId.remove(clientId);
+    _removePendingUpload(clientId);
+  }
+
+  Future<void> retryMediaUpload(String clientId) async {
+    final existing = pendingUploadsNotifier.value
+        .where((u) => u.clientId == clientId)
+        .firstOrNull;
+    if (existing == null) return;
+    _cancelledUploadIds.remove(clientId);
+    await _runMediaUpload(
+      existing.copyWith(
+        transferredBytes: 0,
+        status: MediaTransferStatus.uploading,
+        clearError: true,
+      ),
+    );
+  }
+
+  void _upsertPendingUpload(PendingMediaUpload item) {
+    final list = List<PendingMediaUpload>.from(pendingUploadsNotifier.value);
+    final idx = list.indexWhere((u) => u.clientId == item.clientId);
+    if (idx >= 0) {
+      list[idx] = item;
+    } else {
+      list.add(item);
+    }
+    pendingUploadsNotifier.value = List.unmodifiable(list);
+  }
+
+  void _removePendingUpload(String clientId) {
+    final list = List<PendingMediaUpload>.from(pendingUploadsNotifier.value);
+    final before = list.length;
+    list.removeWhere((u) => u.clientId == clientId);
+    if (list.length != before) {
+      pendingUploadsNotifier.value = List.unmodifiable(list);
+    }
+  }
+
+  Future<void> _runMediaUpload(PendingMediaUpload item) async {
+    _cancelledUploadIds.remove(item.clientId);
+    _upsertPendingUpload(item);
+    _sentLocalBytesByClientId[item.clientId] = item.rawBytes;
+
+    try {
+      if (_ws.supportsChunkedMedia) {
+        await _uploadViaChunkedWs(item);
+      } else {
+        await _uploadViaLegacyInlineWs(item);
+      }
+    } catch (e) {
+      if (_cancelledUploadIds.contains(item.clientId)) return;
+      _upsertPendingUpload(
+        item.copyWith(
+          status: MediaTransferStatus.failed,
+          errorMessage: e.toString().replaceFirst('Exception: ', ''),
+        ),
+      );
+    }
+  }
+
+  Future<void> _uploadViaChunkedWs(PendingMediaUpload item) async {
+    final bytes = item.rawBytes;
+    const chunkSize = BbblConstants.mediaChunkRawBytes;
+    final totalChunks = max(1, (bytes.length / chunkSize).ceil());
+
+    final readyFuture = _ws.mediaUploadReadyStream
+        .firstWhere((id) => id == item.clientId)
+        .timeout(const Duration(seconds: 10));
+
+    final errSub = _ws.mediaUploadErrorStream.listen((err) {
+      if (err.uploadId == item.clientId) {
+        _upsertPendingUpload(
+          item.copyWith(
+            status: MediaTransferStatus.failed,
+            errorMessage: err.message,
+          ),
+        );
+      }
+    });
+
+    try {
+      final started = _ws.sendMediaUploadStart(
+        uploadId: item.clientId,
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        totalBytes: bytes.length,
+        totalChunks: totalChunks,
+      );
+      if (!started) {
+        throw Exception('Disconnected from relay.');
+      }
+
+      await readyFuture;
+
+      int sentBytes = 0;
+      for (int seq = 0; seq < totalChunks; seq++) {
+        if (_cancelledUploadIds.contains(item.clientId)) {
+          _ws.sendMediaUploadCancel(item.clientId);
+          return;
+        }
+        final start = seq * chunkSize;
+        final end = min(bytes.length, start + chunkSize);
+        final slice = Uint8List.sublistView(bytes, start, end);
+        final b64 = base64Encode(slice);
+
+        final ackFuture = _ws.mediaChunkAckStream
+            .firstWhere((ev) => ev.uploadId == item.clientId && ev.seq == seq)
+            .timeout(const Duration(seconds: 15));
+
+        final ok = _ws.sendMediaUploadChunk(
+          uploadId: item.clientId,
+          seq: seq,
+          dataB64: b64,
+        );
+        if (!ok) {
+          throw Exception('Connection lost during upload.');
+        }
+
+        await ackFuture;
+        sentBytes = end;
+        _upsertPendingUpload(
+          item.copyWith(
+            transferredBytes: sentBytes,
+            status: MediaTransferStatus.uploading,
+          ),
+        );
+      }
+
+      if (_cancelledUploadIds.contains(item.clientId)) {
+        _ws.sendMediaUploadCancel(item.clientId);
+        return;
+      }
+
+      final finished = _ws.sendMediaUploadFinish(
+        uploadId: item.clientId,
+        body: item.body,
+        replyToId: item.replyToId,
+        replyToSender: item.replyToSender,
+        replyToBody: item.replyToBody,
+        clientId: item.clientId,
+      );
+      if (!finished) {
+        throw Exception('Connection lost finalizing upload.');
+      }
+
+      // Safety timeout in case server message echo is delayed
+      unawaited(Future<void>.delayed(const Duration(seconds: 12), () {
+        if (pendingUploadsNotifier.value
+            .any((u) => u.clientId == item.clientId)) {
+          _removePendingUpload(item.clientId);
+        }
+      }));
+    } finally {
+      await errSub.cancel();
+    }
+  }
+
+  Future<void> _uploadViaLegacyInlineWs(PendingMediaUpload item) async {
+    if (item.rawBytes.length > BbblConstants.maxInlineLegacyBytes) {
+      throw Exception(
+        'Relay needs update for files > 650 KB. Redeploy relay in Settings.',
+      );
+    }
+
+    // Encode and report smooth progress
+    _upsertPendingUpload(
+      item.copyWith(transferredBytes: (item.totalBytes * 0.35).round()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    if (_cancelledUploadIds.contains(item.clientId)) return;
+
+    final dataUri = 'data:${item.mimeType};base64,${base64Encode(item.rawBytes)}';
+    _upsertPendingUpload(
+      item.copyWith(transferredBytes: (item.totalBytes * 0.85).round()),
+    );
+
+    _ws.sendMessage(
+      body: item.body,
+      imageData: dataUri,
+      replyToId: item.replyToId,
+      replyToSender: item.replyToSender,
+      replyToBody: item.replyToBody,
+      clientId: item.clientId,
+    );
+
+    // Older relays do not echo client_id, so clear optimistic bubble shortly after send
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 900), () {
+      _removePendingUpload(item.clientId);
+    }));
+  }
+
+  // ===========================================================================
+  // Phase 6: Incoming Media Download, Local Disk Cache, Open / Save As / Folder
+  // ===========================================================================
+
+  Future<Directory> _getMediaCacheDir() async {
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory('${tmp.path}${Platform.pathSeparator}BBBL${Platform.pathSeparator}media_cache');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  String _safeDiskFileName(ChatMessage msg) {
+    String raw;
+    if (msg.hasFile) {
+      raw = msg.fileName;
+    } else if (msg.hasAudio) {
+      raw = 'voice_${msg.id}.wav';
+    } else {
+      raw = 'photo_${msg.id}.jpg';
+    }
+    final sanitized = raw.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_').trim();
+    return sanitized.isEmpty ? 'bbbl_${msg.id}.bin' : sanitized;
+  }
+
+  void _setDownloadState(String messageId, MediaDownloadState state) {
+    final next = Map<String, MediaDownloadState>.from(downloadsNotifier.value);
+    next[messageId] = state;
+    downloadsNotifier.value = Map.unmodifiable(next);
+  }
+
+  Future<void> _cacheBytesForMessage(ChatMessage msg, Uint8List bytes) async {
+    try {
+      final dir = await _getMediaCacheDir();
+      final shortId = msg.id.length > 8 ? msg.id.substring(0, 8) : msg.id;
+      final filePath =
+          '${dir.path}${Platform.pathSeparator}${shortId}_${_safeDiskFileName(msg)}';
+      final file = File(filePath);
+      await file.writeAsBytes(bytes, flush: true);
+      _setDownloadState(
+        msg.id,
+        MediaDownloadState(
+          messageId: msg.id,
+          status: MediaTransferStatus.completed,
+          transferredBytes: bytes.length,
+          totalBytes: bytes.length,
+          localPath: filePath,
+          bytes: bytes,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  /// Downloads (or loads from local cache / inline data URI) a message's media with live progress.
+  Future<MediaDownloadState?> downloadMediaForMessage(ChatMessage msg) async {
+    final existing = downloadsNotifier.value[msg.id];
+    if (existing != null &&
+        existing.status == MediaTransferStatus.completed &&
+        existing.bytes != null) {
+      return existing;
+    }
+    if (_inFlightDownloads.contains(msg.id)) return existing;
+    _inFlightDownloads.add(msg.id);
+
+    try {
+      final dir = await _getMediaCacheDir();
+      final shortId = msg.id.length > 8 ? msg.id.substring(0, 8) : msg.id;
+      final filePath =
+          '${dir.path}${Platform.pathSeparator}${shortId}_${_safeDiskFileName(msg)}';
+      final cachedFile = File(filePath);
+
+      if (await cachedFile.exists()) {
+        final bytes = await cachedFile.readAsBytes();
+        if (bytes.isNotEmpty) {
+          final done = MediaDownloadState(
+            messageId: msg.id,
+            status: MediaTransferStatus.completed,
+            transferredBytes: bytes.length,
+            totalBytes: bytes.length,
+            localPath: filePath,
+            bytes: bytes,
+          );
+          _setDownloadState(msg.id, done);
+          return done;
+        }
+      }
+
+      // Case A: Inline data URI
+      if (!msg.isMediaRef && msg.imageData != null && msg.imageData!.isNotEmpty) {
+        final decoded = ImageCompressor.decodeDataUri(msg.imageData);
+        if (decoded == null || decoded.isEmpty) {
+          final err = MediaDownloadState(
+            messageId: msg.id,
+            status: MediaTransferStatus.failed,
+            transferredBytes: 0,
+            totalBytes: msg.fileSizeBytes,
+            errorMessage: 'Failed to decode attachment.',
+          );
+          _setDownloadState(msg.id, err);
+          return err;
+        }
+        await cachedFile.writeAsBytes(decoded, flush: true);
+        final done = MediaDownloadState(
+          messageId: msg.id,
+          status: MediaTransferStatus.completed,
+          transferredBytes: decoded.length,
+          totalBytes: decoded.length,
+          localPath: filePath,
+          bytes: decoded,
+        );
+        _setDownloadState(msg.id, done);
+        return done;
+      }
+
+      // Case B: Chunked media ref served from relay HTTP /media
+      final mediaId = msg.mediaId;
+      if (mediaId == null || mediaId.isEmpty) return null;
+      final uri = WsService.buildMediaHttpUri(
+        _settings.relayUrl,
+        _settings.roomCode,
+        mediaId,
+      );
+      if (uri == null) return null;
+
+      _setDownloadState(
+        msg.id,
+        MediaDownloadState(
+          messageId: msg.id,
+          status: MediaTransferStatus.downloading,
+          transferredBytes: 0,
+          totalBytes: msg.fileSizeBytes,
+        ),
+      );
+
+      final bytes = await ProxyService.downloadBytesWithProgress(
+        uri,
+        _settings.proxySettings,
+        onProgress: (received, total) {
+          _setDownloadState(
+            msg.id,
+            MediaDownloadState(
+              messageId: msg.id,
+              status: MediaTransferStatus.downloading,
+              transferredBytes: received,
+              totalBytes: total > 0 ? total : msg.fileSizeBytes,
+            ),
+          );
+        },
+      );
+
+      await cachedFile.writeAsBytes(bytes, flush: true);
+      final done = MediaDownloadState(
+        messageId: msg.id,
+        status: MediaTransferStatus.completed,
+        transferredBytes: bytes.length,
+        totalBytes: bytes.length,
+        localPath: filePath,
+        bytes: bytes,
+      );
+      _setDownloadState(msg.id, done);
+      return done;
+    } catch (e) {
+      final err = MediaDownloadState(
+        messageId: msg.id,
+        status: MediaTransferStatus.failed,
+        transferredBytes: 0,
+        totalBytes: msg.fileSizeBytes,
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
+      );
+      _setDownloadState(msg.id, err);
+      return err;
+    } finally {
+      _inFlightDownloads.remove(msg.id);
+    }
+  }
+
+  /// Opens a downloaded (or newly downloaded) attachment with the OS default app.
+  Future<void> openDownloadedMedia(ChatMessage msg) async {
+    final state = await downloadMediaForMessage(msg);
+    final path = state?.localPath;
+    if (path == null || path.isEmpty) {
+      showToast(
+        title: 'Open Failed',
+        message: 'Could not download this file.',
+        isError: true,
+      );
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', path], runInShell: false);
+      }
+    } catch (e) {
+      showToast(title: 'Open Failed', message: '$e', isError: true);
+    }
+  }
+
+  /// Opens Windows Explorer with the cached attachment highlighted.
+  Future<void> showMediaInFolder(ChatMessage msg) async {
+    final state = await downloadMediaForMessage(msg);
+    final path = state?.localPath;
+    if (path == null || path.isEmpty) return;
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer', ['/select,$path'], runInShell: false);
+      }
+    } catch (_) {}
+  }
+
+  /// Saves a message's media bytes to a user-chosen destination path.
+  Future<bool> saveMediaToPath(ChatMessage msg, String destinationPath) async {
+    final state = await downloadMediaForMessage(msg);
+    final bytes = state?.bytes;
+    if (bytes == null || bytes.isEmpty) return false;
+    try {
+      await File(destinationPath).writeAsBytes(bytes, flush: true);
+      showToast(
+        title: 'File Saved',
+        message: 'Saved ${_safeDiskFileName(msg)}',
+      );
+      return true;
+    } catch (e) {
+      showToast(title: 'Save Failed', message: '$e', isError: true);
+      return false;
+    }
+  }
+
   void editMessage({required String messageId, required String body}) {
     final trimmed = body.trim();
     if (trimmed.isEmpty) return;
@@ -647,19 +1402,16 @@ class AppController extends ChangeNotifier {
     _ws.editMessage(messageId: messageId, body: trimmed);
   }
 
-  /// One-sided delete (حذف یک‌طرفه): hides the message locally for this user only.
   Future<void> deleteMessageForMe(String messageId) async {
     if (_audioStt.playbackState.playingMessageId == messageId) {
       _audioStt.stopPlayback();
     }
     _hiddenMessageIds.add(messageId);
+    _recomputeUnreadCount();
     notifyListeners();
     await _storage.saveHiddenMessageIds(_hiddenMessageIds);
   }
 
-  /// Two-sided delete (حذف دوطرفه): permanently deletes the message for both users.
-  /// Also persists the ID locally and queues server retry on reconnect so deleted
-  /// voice/text messages never reappear even if the relay reconnects or runs an older worker.
   Future<void> deleteMessage(String messageId) async {
     if (_audioStt.playbackState.playingMessageId == messageId) {
       _audioStt.stopPlayback();
@@ -667,6 +1419,7 @@ class AppController extends ChangeNotifier {
     _messages.removeWhere((m) => m.id == messageId);
     _hiddenMessageIds.add(messageId);
     _pendingDeleteIds.add(messageId);
+    _recomputeUnreadCount();
     notifyListeners();
     if (_connectionState == WsConnectionState.connected) {
       _ws.deleteMessage(messageId);
@@ -675,15 +1428,18 @@ class AppController extends ChangeNotifier {
     await _storage.savePendingDeleteIds(_pendingDeleteIds);
   }
 
-  /// One-sided clear chat: hides all currently loaded messages locally for this user only.
   Future<void> clearChatForMe() async {
     _audioStt.stopPlayback();
     for (final m in _messages) {
       _hiddenMessageIds.add(m.id);
     }
+    _recomputeUnreadCount();
     notifyListeners();
     await _storage.saveHiddenMessageIds(_hiddenMessageIds);
-    showToast(title: 'Chat Cleared', message: 'Messages hidden for you only (one-sided).');
+    showToast(
+      title: 'Chat Cleared',
+      message: 'Messages hidden for you only (one-sided).',
+    );
   }
 
   String buildChatExportText() {
@@ -693,13 +1449,19 @@ class AppController extends ChangeNotifier {
     buf.writeln('Messages: ${messages.length}');
     buf.writeln('----------------------------------------');
     for (final m in messages) {
-      final ts = m.timestamp.toLocal().toIso8601String().replaceFirst('T', ' ').substring(0, 19);
+      final ts = m.timestamp
+          .toLocal()
+          .toIso8601String()
+          .replaceFirst('T', ' ')
+          .substring(0, 19);
       final edited = m.isEdited ? ' (edited)' : '';
       final content = m.hasAudio
-          ? '[Voice message ${m.audioDurationSeconds}s]'
-          : (m.hasImage
-              ? (m.hasText ? '[Photo] ${m.body}' : '[Photo]')
-              : m.body);
+          ? '[Voice message ${ChatMessage.formatDurationClock(m.audioDurationSeconds)}]'
+          : (m.hasFile
+              ? '[File: ${m.fileName}]'
+              : (m.hasImage
+                  ? (m.hasText ? '[Photo] ${m.body}' : '[Photo]')
+                  : m.body));
       buf.writeln('[$ts] ${m.senderName}$edited: $content');
     }
     return buf.toString();
@@ -710,18 +1472,25 @@ class AppController extends ChangeNotifier {
       'app': 'BBBL',
       'room_code': _settings.roomCode,
       'exported_at': DateTime.now().toUtc().toIso8601String(),
-      'messages': messages.map((m) => {
-        'id': m.id,
-        'sender_id': m.senderId,
-        'sender_name': m.senderName,
-        'body': m.hasAudio ? '[Voice message ${m.audioDurationSeconds}s]' : m.body,
-        'has_photo': m.hasImage,
-        'has_voice': m.hasAudio,
-        'timestamp': m.timestamp.toUtc().toIso8601String(),
-        'edited_at': m.editedAt?.toUtc().toIso8601String(),
-        'pinned': m.pinned,
-        'reactions': m.reactions,
-      }).toList(),
+      'messages': messages
+          .map(
+            (m) => {
+              'id': m.id,
+              'sender_id': m.senderId,
+              'sender_name': m.senderName,
+              'body': m.hasAudio
+                  ? '[Voice message ${ChatMessage.formatDurationClock(m.audioDurationSeconds)}]'
+                  : (m.hasFile ? '[File: ${m.fileName}]' : m.body),
+              'has_photo': m.hasImage,
+              'has_voice': m.hasAudio,
+              'has_file': m.hasFile,
+              'timestamp': m.timestamp.toUtc().toIso8601String(),
+              'edited_at': m.editedAt?.toUtc().toIso8601String(),
+              'pinned': m.pinned,
+              'reactions': m.reactions,
+            },
+          )
+          .toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(data);
   }
@@ -759,6 +1528,17 @@ class AppController extends ChangeNotifier {
     required int durationSeconds,
     required List<double> waveform,
   }) {
+    final decoded = ImageCompressor.decodeDataUri(audioDataUri);
+    if (decoded != null && decoded.isNotEmpty) {
+      unawaited(
+        sendVoiceMessageWithProgress(
+          wavBytes: decoded,
+          durationSeconds: durationSeconds,
+          waveform: waveform,
+        ),
+      );
+      return;
+    }
     sendMessage(
       body: ChatMessage.encodeVoiceMeta(durationSeconds, waveform),
       imageData: audioDataUri,
@@ -772,6 +1552,18 @@ class AppController extends ChangeNotifier {
     required String fileDataUri,
     ChatMessage? replyTo,
   }) {
+    final decoded = ImageCompressor.decodeDataUri(fileDataUri);
+    if (decoded != null && decoded.isNotEmpty) {
+      unawaited(
+        sendFileWithProgress(
+          rawBytes: decoded,
+          fileName: fileName,
+          mimeType: mimeType,
+          replyTo: replyTo,
+        ),
+      );
+      return;
+    }
     sendMessage(
       body: ChatMessage.encodeFileMeta(
         name: fileName,
@@ -797,7 +1589,6 @@ class AppController extends ChangeNotifier {
     if (status != PresenceStatus.gaming) _inAutoGame = false;
     if (status != PresenceStatus.idle) _inAutoIdle = false;
 
-    // Optimistically update local self presence immediately (0ms UI & tray feedback)
     final nowUtc = DateTime.now().toUtc();
     final idx = _peers.indexWhere((p) => p.userId == _settings.userId);
     if (idx >= 0) {
@@ -889,6 +1680,7 @@ class AppController extends ChangeNotifier {
         _hiddenMessageIds.add(m.id);
       }
       _messages.clear();
+      _recomputeUnreadCount();
       unawaited(_storage.saveHiddenMessageIds(_hiddenMessageIds));
       notifyListeners();
     }
@@ -901,7 +1693,8 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     showToast(
       title: ok ? 'Game Database Synced' : 'Using Built-in Game List',
-      message: '${_gameDetector.loadedGameCount} Windows games loaded (${_gameDetector.databaseSource}).',
+      message:
+          '${_gameDetector.loadedGameCount} Windows games loaded (${_gameDetector.databaseSource}).',
     );
   }
 
@@ -1004,7 +1797,8 @@ class AppController extends ChangeNotifier {
       _peers.add(
         UserPresence(
           userId: userId,
-          displayName: displayName.trim().isNotEmpty ? displayName.trim() : 'Partner',
+          displayName:
+              displayName.trim().isNotEmpty ? displayName.trim() : 'Partner',
           status: PresenceStatus.online,
           location: 'At Desk',
           customNote: '',
@@ -1024,6 +1818,9 @@ class AppController extends ChangeNotifier {
     for (final s in _subs) {
       s.cancel();
     }
+    unreadCountNotifier.dispose();
+    pendingUploadsNotifier.dispose();
+    downloadsNotifier.dispose();
     _ws.dispose();
     _gameDetector.dispose();
     _audioStt.dispose();

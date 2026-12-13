@@ -6,8 +6,8 @@ import '../core/theme/bbbl_theme.dart';
 import '../services/ws_service.dart';
 import 'bbbl_icon.dart';
 
-/// OryvexVPN-style custom taskbar/system tray popover card using BBBL's bundled
-/// Inter & JetBrainsMono fonts with smooth slide-up + fade entrance animation.
+/// Monochrome minimalist taskbar/system tray popover card using BBBL's bundled
+/// Geist, Vazirmatn & GeistMono fonts with lightweight fade + scale transition.
 class BbblTrayPopover extends StatefulWidget {
   const BbblTrayPopover({
     super.key,
@@ -28,20 +28,19 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
     with SingleTickerProviderStateMixin {
   late final AnimationController _enterCtrl;
   late final Animation<double> _fade;
-  late final Animation<Offset> _slide;
+  late final Animation<double> _scale;
 
   @override
   void initState() {
     super.initState();
     _enterCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 200),
+      duration: const Duration(milliseconds: 170),
     );
     _fade = CurvedAnimation(parent: _enterCtrl, curve: Curves.easeOutCubic);
-    _slide = Tween<Offset>(
-      begin: const Offset(0, 0.05),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _enterCtrl, curve: Curves.easeOutCubic));
+    _scale = Tween<double>(begin: 0.96, end: 1.0).animate(
+      CurvedAnimation(parent: _enterCtrl, curve: Curves.easeOutCubic),
+    );
     _enterCtrl.forward();
   }
 
@@ -75,30 +74,32 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
     final connected = c.connectionState == WsConnectionState.connected;
     final self = c.selfPresence;
     final friend = c.friendPresence;
+    final unread = c.unreadCount;
     final subtitle = friend != null
         ? '${friend.displayName} · ${friend.status.label}'
         : 'Room ${c.settings.roomCode} · Waiting for partner';
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0A0E17),
+      backgroundColor: BbblColors.bg,
       body: FadeTransition(
         opacity: _fade,
-        child: SlideTransition(
-          position: _slide,
+        child: ScaleTransition(
+          scale: _scale,
+          alignment: Alignment.bottomCenter,
           child: Container(
             decoration: BoxDecoration(
-              color: const Color(0xFF0A0E17),
+              color: BbblColors.bg,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: BbblColors.border, width: 1.1),
+              border: Border.all(color: BbblColors.border),
             ),
             padding: const EdgeInsets.all(12),
             child: Column(
               children: [
-                // Top Status Card (OryvexVPN-style)
+                // Top Status Card
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F1524),
+                    color: BbblColors.surface,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: BbblColors.border),
                   ),
@@ -112,14 +113,9 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                             height: 8,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: connected ? BbblColors.online : BbblColors.warning,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: (connected ? BbblColors.online : BbblColors.warning)
-                                      .withValues(alpha: 0.55),
-                                  blurRadius: 6,
-                                ),
-                              ],
+                              color: connected
+                                  ? BbblColors.online
+                                  : BbblColors.warning,
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -128,21 +124,49 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                             style: TextStyle(
                               fontFamily: BbblTheme.fontSans,
                               fontFamilyFallback: BbblTheme.fontFallback,
-                              fontSize: 14.5,
+                              fontSize: 14,
                               fontWeight: FontWeight.w700,
                               color: BbblColors.textPrimary,
                             ),
                           ),
+                          if (unread > 0) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$unread',
+                                style: BbblTheme.monoStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: BbblColors.bg,
+                                ),
+                              ),
+                            ),
+                          ],
                           const Spacer(),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 3,
+                            ),
                             decoration: BoxDecoration(
-                              color: (connected ? BbblColors.online : BbblColors.warning)
+                              color: (connected
+                                      ? BbblColors.online
+                                      : BbblColors.warning)
                                   .withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(
-                                color: (connected ? BbblColors.online : BbblColors.warning)
-                                    .withValues(alpha: 0.55),
+                                color: (connected
+                                        ? BbblColors.online
+                                        : BbblColors.warning)
+                                    .withValues(alpha: 0.45),
                               ),
                             ),
                             child: Text(
@@ -152,7 +176,9 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                                 fontFamilyFallback: BbblTheme.fontFallback,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
-                                color: connected ? BbblColors.online : BbblColors.warning,
+                                color: connected
+                                    ? BbblColors.online
+                                    : BbblColors.warning,
                               ),
                             ),
                           ),
@@ -174,15 +200,17 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                       SizedBox(
                         width: double.infinity,
                         child: _TrayPillButton(
-                          label: connected ? 'Quick Nudge Partner' : 'Reconnect Relay',
+                          label: connected
+                              ? 'Quick Nudge Partner'
+                              : 'Reconnect Relay',
                           bgColor: connected
-                              ? BbblColors.primary.withValues(alpha: 0.16)
+                              ? Colors.white
                               : const Color(0xFF281217),
                           borderColor: connected
-                              ? BbblColors.primaryBright.withValues(alpha: 0.55)
+                              ? Colors.white
                               : const Color(0xFF7F1D1D),
                           textColor: connected
-                              ? BbblColors.accentCyan
+                              ? BbblColors.bg
                               : const Color(0xFFFCA5A5),
                           onTap: connected
                               ? () => c.sendNudge('Hey! Are you around?')
@@ -195,14 +223,13 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
 
                 const SizedBox(height: 10),
 
-                // Toggle: Auto Game Detect
                 _trayToggleRow(
                   label: 'Auto Game Detect',
                   value: c.settings.autoGameDetect,
-                  onChanged: (v) => c.updateSettings(c.settings.copyWith(autoGameDetect: v)),
+                  onChanged: (v) =>
+                      c.updateSettings(c.settings.copyWith(autoGameDetect: v)),
                 ),
 
-                // Action row: Status cycle
                 _TrayActionRow(
                   label: 'Status',
                   trailing: Row(
@@ -219,19 +246,23 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                         ),
                       ),
                       const SizedBox(width: 4),
-                      const BbblIcon('chevron_right', size: 13, color: BbblColors.textMuted),
+                      const BbblIcon(
+                        'chevron_right',
+                        size: 13,
+                        color: BbblColors.textMuted,
+                      ),
                     ],
                   ),
                   onTap: _cycleStatus,
                   highlighted: true,
                 ),
 
-                // Toggle: Notifications
                 _trayToggleRow(
                   label: 'Notifications',
                   value: c.settings.notificationsEnabled,
-                  onChanged: (v) =>
-                      c.updateSettings(c.settings.copyWith(notificationsEnabled: v)),
+                  onChanged: (v) => c.updateSettings(
+                    c.settings.copyWith(notificationsEnabled: v),
+                  ),
                 ),
 
                 const Padding(
@@ -239,12 +270,14 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                   child: Divider(height: 1, color: BbblColors.borderSubtle),
                 ),
 
-                // Copy Room Code
                 _TrayActionRow(
                   label: 'Copy Room',
                   trailing: Text(
                     c.settings.roomCode,
-                    style: BbblTheme.monoStyle(fontSize: 12, color: BbblColors.accentCyan),
+                    style: BbblTheme.monoStyle(
+                      fontSize: 12,
+                      color: BbblColors.textPrimary,
+                    ),
                   ),
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: c.settings.roomCode));
@@ -252,22 +285,24 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                   },
                 ),
 
-                // Test Chime
                 _TrayActionRow(
-                  label: 'Test Telegram Notification',
-                  trailing: const BbblIcon('nudge', size: 14, color: BbblColors.textSecondary),
+                  label: 'Test Notification',
+                  trailing: const BbblIcon(
+                    'nudge',
+                    size: 14,
+                    color: BbblColors.textSecondary,
+                  ),
                   onTap: c.playTestChime,
                 ),
 
                 const Spacer(),
 
-                // Bottom Show App / Quit Buttons (OryvexVPN-style)
                 Row(
                   children: [
                     Expanded(
                       child: _TrayPillButton(
                         label: 'Show App',
-                        bgColor: const Color(0xFF0E1525),
+                        bgColor: BbblColors.surfaceElevated,
                         borderColor: BbblColors.border,
                         textColor: BbblColors.textPrimary,
                         onTap: widget.onShowApp,
@@ -356,16 +391,20 @@ class _TrayActionRowState extends State<_TrayActionRow> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: const Duration(milliseconds: 120),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: _hovered
-                ? const Color(0xFF19243C)
-                : (widget.highlighted ? const Color(0xFF131B2E) : Colors.transparent),
+                ? BbblColors.surfaceHover
+                : (widget.highlighted
+                    ? BbblColors.surfaceElevated
+                    : Colors.transparent),
             borderRadius: BorderRadius.circular(9),
             border: (widget.highlighted || _hovered)
                 ? Border.all(
-                    color: _hovered ? BbblColors.primaryBright.withValues(alpha: 0.45) : BbblColors.border,
+                    color: _hovered
+                        ? Colors.white.withValues(alpha: 0.35)
+                        : BbblColors.border,
                   )
                 : Border.all(color: Colors.transparent),
           ),
@@ -431,20 +470,26 @@ class _TrayPillButtonState extends State<_TrayPillButton> {
         },
         onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedScale(
-          scale: _pressed ? 0.96 : 1.0,
-          duration: const Duration(milliseconds: 110),
+          scale: _pressed ? 0.97 : 1.0,
+          duration: const Duration(milliseconds: 100),
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
+            duration: const Duration(milliseconds: 120),
             alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(vertical: 9),
             decoration: BoxDecoration(
               color: _hovered
-                  ? Color.alphaBlend(Colors.white.withValues(alpha: 0.06), widget.bgColor)
+                  ? Color.alphaBlend(
+                      Colors.white.withValues(alpha: 0.08),
+                      widget.bgColor,
+                    )
                   : widget.bgColor,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: _hovered
-                    ? Color.alphaBlend(Colors.white.withValues(alpha: 0.16), widget.borderColor)
+                    ? Color.alphaBlend(
+                        Colors.white.withValues(alpha: 0.16),
+                        widget.borderColor,
+                      )
                     : widget.borderColor,
               ),
             ),

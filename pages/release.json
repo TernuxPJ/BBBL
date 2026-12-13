@@ -1,7 +1,7 @@
 {
-  "tag": "v1.0.31",
-  "assetName": "BBBL-v1.0.31-Setup-x64.exe",
+  "tag": "v1.0.32",
+  "assetName": "BBBL-v1.0.32-Setup-x64.exe",
   "size": 0,
   "downloadUrl": "#download",
-  "body": "## BBBL v1.0.31 — Windows x64 Installer\n\n- **Telegram Desktop-Style 3-Notification Stack + `Hide all`** with 120Hz per-pixel alpha shadows, dynamic sender initials, and live online indicator\n- **Shared Tasks & Live End Countdowns** with creator-only delete protection and live progress bars\n- **Real-Time SQLite Database & Cloudflare Account Workers Inspector** showing active DB host, voice/photo/task counts, and all Workers on your account\n- **Full Offline Typography** (`Geist`, `GeistMono`, `Vazirmatn`) + Apple Emojis across both Flutter UI and native Windows overlays\n- **Stability & Crash Fixes** including global crash guards, audio shutdown safety, and self-healing partner sync"
+  "body": "## BBBL v1.0.32 — Windows x64 Installer\n\n- **Telegram Desktop-Style 3-Notification Stack + `Hide all`** with 120Hz per-pixel alpha shadows, dynamic sender initials, and live online indicator\n- **Shared Tasks & Live End Countdowns** with creator-only delete protection and live progress bars\n- **Real-Time SQLite Database & Cloudflare Account Workers Inspector** showing active DB host, voice/photo/task counts, and all Workers on your account\n- **Full Offline Typography** (`Geist`, `GeistMono`, `Vazirmatn`) + Apple Emojis across both Flutter UI and native Windows overlays\n- **Stability & Crash Fixes** including global crash guards, audio shutdown safety, and self-healing partner sync"
 }

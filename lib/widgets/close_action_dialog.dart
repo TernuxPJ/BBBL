@@ -9,14 +9,25 @@ enum CloseDialogChoice {
   cancel,
 }
 
-/// Modern flat monochrome Black & White Close Action Dialog with Geist typography.
-Future<CloseDialogChoice?> showBbblCloseDialog(BuildContext context) {
-  return showGeneralDialog<CloseDialogChoice>(
+class CloseDialogResult {
+  const CloseDialogResult({
+    required this.choice,
+    this.rememberChoice = false,
+  });
+
+  final CloseDialogChoice choice;
+  final bool rememberChoice;
+}
+
+/// Modern flat monochrome Black & White Close Action Dialog with Geist + Vazirmatn
+/// typography, inline SVG icons, "Remember my choice" persistence, and Esc/Enter shortcuts.
+Future<CloseDialogResult?> showBbblCloseDialog(BuildContext context) {
+  return showGeneralDialog<CloseDialogResult>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Close BBBL',
     barrierColor: const Color(0xBA000000),
-    transitionDuration: const Duration(milliseconds: 180),
+    transitionDuration: const Duration(milliseconds: 170),
     pageBuilder: (ctx, anim, secondaryAnim) => const _CloseActionDialogBody(),
     transitionBuilder: (ctx, anim, secondaryAnim, child) {
       final curved = CurvedAnimation(
@@ -27,7 +38,7 @@ Future<CloseDialogChoice?> showBbblCloseDialog(BuildContext context) {
       return FadeTransition(
         opacity: curved,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
           child: child,
         ),
       );
@@ -35,15 +46,41 @@ Future<CloseDialogChoice?> showBbblCloseDialog(BuildContext context) {
   );
 }
 
-class _CloseActionDialogBody extends StatelessWidget {
+class _CloseActionDialogBody extends StatefulWidget {
   const _CloseActionDialogBody();
+
+  @override
+  State<_CloseActionDialogBody> createState() => _CloseActionDialogBodyState();
+}
+
+class _CloseActionDialogBodyState extends State<_CloseActionDialogBody> {
+  bool _rememberChoice = false;
+  CloseDialogChoice _selected = CloseDialogChoice.minimizeToTray;
+
+  void _confirm(CloseDialogChoice choice) {
+    Navigator.of(context).pop(
+      CloseDialogResult(
+        choice: choice,
+        rememberChoice:
+            choice != CloseDialogChoice.cancel && _rememberChoice,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(CloseDialogChoice.cancel),
+            _confirm(CloseDialogChoice.cancel),
+        const SingleActivator(LogicalKeyboardKey.enter): () =>
+            _confirm(_selected),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => setState(
+              () => _selected = CloseDialogChoice.quitApp,
+            ),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => setState(
+              () => _selected = CloseDialogChoice.minimizeToTray,
+            ),
       },
       child: Focus(
         autofocus: true,
@@ -51,18 +88,11 @@ class _CloseActionDialogBody extends StatelessWidget {
           child: Material(
             color: Colors.transparent,
             child: Container(
-              width: 420,
+              width: 424,
               decoration: BoxDecoration(
                 color: BbblColors.surface,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: BbblColors.border),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0xCC000000),
-                    blurRadius: 36,
-                    offset: Offset(0, 16),
-                  ),
-                ],
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -104,7 +134,7 @@ class _CloseActionDialogBody extends StatelessWidget {
                                 style: TextStyle(
                                   fontFamily: BbblTheme.fontSans,
                                   fontFamilyFallback: BbblTheme.fontFallback,
-                                  fontSize: 15.5,
+                                  fontSize: 15,
                                   fontWeight: FontWeight.w700,
                                   color: BbblColors.textPrimary,
                                   letterSpacing: -0.2,
@@ -124,7 +154,7 @@ class _CloseActionDialogBody extends StatelessWidget {
                           ),
                         ),
                         InkWell(
-                          onTap: () => Navigator.of(context).pop(CloseDialogChoice.cancel),
+                          onTap: () => _confirm(CloseDialogChoice.cancel),
                           borderRadius: BorderRadius.circular(8),
                           splashFactory: NoSplash.splashFactory,
                           child: Container(
@@ -134,11 +164,12 @@ class _CloseActionDialogBody extends StatelessWidget {
                             decoration: BoxDecoration(
                               color: BbblColors.surfaceElevated,
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: BbblColors.borderSubtle),
+                              border:
+                                  Border.all(color: BbblColors.borderSubtle),
                             ),
                             child: const BbblIcon(
                               'close',
-                              size: 14,
+                              size: 13,
                               color: BbblColors.textSecondary,
                             ),
                           ),
@@ -151,25 +182,92 @@ class _CloseActionDialogBody extends StatelessWidget {
 
                   // Action Options
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _CloseOptionCard(
                           iconName: 'tray',
-                          title: 'Minimize to System Tray',
-                          subtitle: 'Stay online in the background and receive notifications',
+                          title: 'Minimize to Tray',
+                          subtitle:
+                              'Stay online in the background and receive notifications',
                           badgeText: 'RECOMMENDED',
                           isPrimary: true,
-                          onTap: () => Navigator.of(context).pop(CloseDialogChoice.minimizeToTray),
+                          isSelected:
+                              _selected == CloseDialogChoice.minimizeToTray,
+                          onHover: () => setState(
+                            () => _selected = CloseDialogChoice.minimizeToTray,
+                          ),
+                          onTap: () =>
+                              _confirm(CloseDialogChoice.minimizeToTray),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 9),
                         _CloseOptionCard(
                           iconName: 'power',
                           title: 'Quit BBBL',
-                          subtitle: 'Disconnect from your room and exit completely',
+                          subtitle:
+                              'Disconnect from your room and exit completely',
                           isDanger: true,
-                          onTap: () => Navigator.of(context).pop(CloseDialogChoice.quitApp),
+                          isSelected: _selected == CloseDialogChoice.quitApp,
+                          onHover: () => setState(
+                            () => _selected = CloseDialogChoice.quitApp,
+                          ),
+                          onTap: () => _confirm(CloseDialogChoice.quitApp),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // Remember my choice toggle
+                        InkWell(
+                          onTap: () => setState(
+                            () => _rememberChoice = !_rememberChoice,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                          splashFactory: NoSplash.splashFactory,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                AnimatedContainer(
+                                  duration: const Duration(milliseconds: 120),
+                                  width: 17,
+                                  height: 17,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: _rememberChoice
+                                        ? Colors.white
+                                        : BbblColors.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(4.5),
+                                    border: Border.all(
+                                      color: _rememberChoice
+                                          ? Colors.white
+                                          : BbblColors.border,
+                                    ),
+                                  ),
+                                  child: _rememberChoice
+                                      ? const BbblIcon(
+                                          'check',
+                                          size: 11,
+                                          color: BbblColors.bg,
+                                        )
+                                      : null,
+                                ),
+                                const SizedBox(width: 9),
+                                const Text(
+                                  'Remember my choice',
+                                  style: TextStyle(
+                                    fontFamily: BbblTheme.fontSans,
+                                    fontFamilyFallback: BbblTheme.fontFallback,
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w500,
+                                    color: BbblColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -179,28 +277,25 @@ class _CloseActionDialogBody extends StatelessWidget {
 
                   // Footer
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 10, 16, 12),
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                     child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: BbblColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: BbblColors.border),
-                          ),
-                          child: Text(
-                            'ESC',
-                            style: BbblTheme.monoStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: BbblColors.textMuted,
-                            ),
+                        _KeyHintChip(label: 'ESC'),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'Cancel',
+                          style: TextStyle(
+                            fontFamily: BbblTheme.fontSans,
+                            fontFamilyFallback: BbblTheme.fontFallback,
+                            fontSize: 11.5,
+                            color: BbblColors.textMuted,
                           ),
                         ),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 12),
+                        _KeyHintChip(label: 'ENTER'),
+                        const SizedBox(width: 6),
                         const Text(
-                          'to stay in BBBL',
+                          'Confirm',
                           style: TextStyle(
                             fontFamily: BbblTheme.fontSans,
                             fontFamilyFallback: BbblTheme.fontFallback,
@@ -210,11 +305,14 @@ class _CloseActionDialogBody extends StatelessWidget {
                         ),
                         const Spacer(),
                         TextButton(
-                          onPressed: () => Navigator.of(context).pop(CloseDialogChoice.cancel),
+                          onPressed: () => _confirm(CloseDialogChoice.cancel),
                           style: TextButton.styleFrom(
                             foregroundColor: BbblColors.textPrimary,
                             backgroundColor: BbblColors.surfaceElevated,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
                               side: const BorderSide(color: BbblColors.border),
@@ -243,24 +341,54 @@ class _CloseActionDialogBody extends StatelessWidget {
   }
 }
 
+class _KeyHintChip extends StatelessWidget {
+  const _KeyHintChip({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: BbblColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: BbblColors.border),
+      ),
+      child: Text(
+        label,
+        style: BbblTheme.monoStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w600,
+          color: BbblColors.textMuted,
+        ),
+      ),
+    );
+  }
+}
+
 class _CloseOptionCard extends StatefulWidget {
   const _CloseOptionCard({
     required this.iconName,
     required this.title,
     required this.subtitle,
     required this.onTap,
+    required this.onHover,
     this.badgeText,
     this.isPrimary = false,
     this.isDanger = false,
+    this.isSelected = false,
   });
 
   final String iconName;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
+  final VoidCallback onHover;
   final String? badgeText;
   final bool isPrimary;
   final bool isDanger;
+  final bool isSelected;
 
   @override
   State<_CloseOptionCard> createState() => _CloseOptionCardState();
@@ -271,47 +399,51 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
 
   @override
   Widget build(BuildContext context) {
-    final bgColor = _hovered
+    final active = _hovered || widget.isSelected;
+    final bgColor = active
         ? (widget.isDanger ? const Color(0xFF1F1215) : BbblColors.surfaceHover)
         : BbblColors.surfaceElevated;
-    final borderColor = _hovered
+    final borderColor = active
         ? (widget.isDanger ? BbblColors.danger : Colors.white)
         : BbblColors.border;
     final iconBg = widget.isDanger
-        ? (_hovered ? BbblColors.danger : const Color(0x26EF4444))
+        ? (active ? BbblColors.danger : const Color(0x26EF4444))
         : (widget.isPrimary ? Colors.white : BbblColors.surface);
     final iconColor = widget.isDanger
-        ? (_hovered ? Colors.white : BbblColors.danger)
+        ? (active ? Colors.white : BbblColors.danger)
         : (widget.isPrimary ? BbblColors.bg : Colors.white);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
+      onEnter: (_) {
+        setState(() => _hovered = true);
+        widget.onHover();
+      },
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
+          duration: const Duration(milliseconds: 120),
           curve: Curves.easeOut,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(color: borderColor),
           ),
           child: Row(
             children: [
               Container(
-                width: 36,
-                height: 36,
+                width: 34,
+                height: 34,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: iconBg,
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                child: BbblIcon(widget.iconName, size: 18, color: iconColor),
+                child: BbblIcon(widget.iconName, size: 17, color: iconColor),
               ),
-              const SizedBox(width: 13),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -326,7 +458,7 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
                               fontFamilyFallback: BbblTheme.fontFallback,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
-                              color: widget.isDanger && _hovered
+                              color: widget.isDanger && active
                                   ? const Color(0xFFFCA5A5)
                                   : BbblColors.textPrimary,
                             ),
@@ -335,11 +467,16 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
                         if (widget.badgeText != null) ...[
                           const SizedBox(width: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.white.withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(5),
-                              border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.25),
+                              ),
                             ),
                             child: Text(
                               widget.badgeText!,
@@ -353,13 +490,13 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
                         ],
                       ],
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 2),
                     Text(
                       widget.subtitle,
                       style: const TextStyle(
                         fontFamily: BbblTheme.fontSans,
                         fontFamilyFallback: BbblTheme.fontFallback,
-                        fontSize: 12,
+                        fontSize: 11.8,
                         color: BbblColors.textSecondary,
                         height: 1.35,
                       ),
@@ -370,8 +507,8 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
               const SizedBox(width: 8),
               BbblIcon(
                 'chevron_right',
-                size: 15,
-                color: _hovered ? Colors.white : BbblColors.textMuted,
+                size: 14,
+                color: active ? Colors.white : BbblColors.textMuted,
               ),
             ],
           ),

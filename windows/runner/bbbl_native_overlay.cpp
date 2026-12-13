@@ -2,9 +2,11 @@
 
 #include <dwmapi.h>
 #include <ole2.h>
+#include <shellapi.h>
 #include <flutter/standard_method_codec.h>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <cstring>
 
 namespace {
@@ -262,6 +264,119 @@ std::unique_ptr<Gdiplus::Bitmap> DecodeAvatarBitmap(const std::string& data_uri)
   return tex;
 }
 
+std::string WideToUtf8(const std::wstring& s) {
+  if (s.empty()) return "";
+  int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return "";
+  std::string out(static_cast<size_t>(len), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len, nullptr, nullptr);
+  return out;
+}
+
+flutter::EncodableMap ReadClipboardPayload() {
+  flutter::EncodableMap res;
+  res[flutter::EncodableValue("type")] = flutter::EncodableValue("text");
+
+  if (!OpenClipboard(nullptr)) {
+    return res;
+  }
+  struct ClipboardGuard {
+    ~ClipboardGuard() { CloseClipboard(); }
+  } guard;
+
+  // 1. Explorer-copied files (CF_HDROP)
+  if (IsClipboardFormatAvailable(CF_HDROP)) {
+    HANDLE hdata = GetClipboardData(CF_HDROP);
+    if (hdata) {
+      HDROP hdrop = static_cast<HDROP>(GlobalLock(hdata));
+      if (hdrop) {
+        UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+        flutter::EncodableList paths;
+        paths.reserve(count);
+        for (UINT i = 0; i < count; ++i) {
+          UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+          if (len > 0) {
+            std::wstring wpath(len + 1, L'\0');
+            if (DragQueryFileW(hdrop, i, &wpath[0], len + 1) > 0) {
+              wpath.resize(len);
+              std::string u8 = WideToUtf8(wpath);
+              if (!u8.empty()) paths.emplace_back(std::move(u8));
+            }
+          }
+        }
+        GlobalUnlock(hdata);
+        if (!paths.empty()) {
+          res[flutter::EncodableValue("type")] = flutter::EncodableValue("files");
+          res[flutter::EncodableValue("paths")] = flutter::EncodableValue(std::move(paths));
+          return res;
+        }
+      }
+    }
+  }
+
+  // 2. Direct PNG clipboard format (Chrome / Discord / Snipping Tool)
+  static const UINT kPngFormat = RegisterClipboardFormatW(L"PNG");
+  if (kPngFormat != 0 && IsClipboardFormatAvailable(kPngFormat)) {
+    HANDLE hdata = GetClipboardData(kPngFormat);
+    if (hdata) {
+      SIZE_T sz = GlobalSize(hdata);
+      const void* ptr = GlobalLock(hdata);
+      if (ptr && sz > 16) {
+        std::vector<uint8_t> bytes(sz);
+        std::memcpy(bytes.data(), ptr, sz);
+        GlobalUnlock(hdata);
+        res[flutter::EncodableValue("type")] = flutter::EncodableValue("image");
+        res[flutter::EncodableValue("bytes")] = flutter::EncodableValue(std::move(bytes));
+        return res;
+      }
+      if (ptr) GlobalUnlock(hdata);
+    }
+  }
+
+  // 3. Standard Windows Bitmap (CF_BITMAP — PrintScreen / Win+Shift+S / Paint)
+  if (IsClipboardFormatAvailable(CF_BITMAP)) {
+    HBITMAP hbmp = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+    if (hbmp) {
+      std::unique_ptr<Gdiplus::Bitmap> bmp(Gdiplus::Bitmap::FromHBITMAP(hbmp, nullptr));
+      if (bmp && bmp->GetLastStatus() == Gdiplus::Ok) {
+        IStream* stream = nullptr;
+        if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream) {
+          // Standard GDI+ PNG encoder CLSID: {557CF406-1A04-11D3-9A73-0000F81EF32E}
+          static const CLSID kPngClsid = {
+              0x557CF406, 0x1A04, 0x11D3, {0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E}};
+          if (bmp->Save(stream, &kPngClsid, nullptr) == Gdiplus::Ok) {
+            HGLOBAL hmem = nullptr;
+            if (SUCCEEDED(GetHGlobalFromStream(stream, &hmem)) && hmem) {
+              STATSTG stat = {};
+              ULONG byte_len = 0;
+              if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME))) {
+                byte_len = static_cast<ULONG>(stat.cbSize.QuadPart);
+              }
+              if (byte_len == 0) {
+                byte_len = static_cast<ULONG>(GlobalSize(hmem));
+              }
+              const void* ptr = GlobalLock(hmem);
+              if (ptr && byte_len > 16) {
+                std::vector<uint8_t> bytes(byte_len);
+                std::memcpy(bytes.data(), ptr, byte_len);
+                GlobalUnlock(hmem);
+                stream->Release();
+                res[flutter::EncodableValue("type")] = flutter::EncodableValue("image");
+                res[flutter::EncodableValue("bytes")] = flutter::EncodableValue(std::move(bytes));
+                return res;
+              }
+              if (ptr) GlobalUnlock(hmem);
+            }
+          }
+          stream->Release();
+        }
+      }
+    }
+  }
+
+  return res;
+}
+
 }  // namespace
 
 BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
@@ -316,6 +431,10 @@ BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
           result->Success();
           return;
         }
+        if (method == "getClipboardPayload") {
+          result->Success(flutter::EncodableValue(ReadClipboardPayload()));
+          return;
+        }
         result->NotImplemented();
       });
 }
@@ -337,13 +456,88 @@ BbblNativeOverlay::~BbblNativeOverlay() {
     DestroyWindow(tray_hwnd_);
     tray_hwnd_ = nullptr;
   }
-  // Release all cached Gdiplus::Font objects BEFORE PrivateFontCollection and GdiplusShutdown
+  // Release all cached GDI+ Bitmaps and Fonts BEFORE PrivateFontCollection and GdiplusShutdown
+  avatar_cache_.clear();
   fonts_.Reset();
   font_collection_.reset();
+  for (const auto& font_path : registered_font_paths_) {
+    RemoveFontResourceExW(font_path.c_str(), FR_PRIVATE, nullptr);
+  }
+  registered_font_paths_.clear();
   if (gdiplus_token_ != 0) {
     Gdiplus::GdiplusShutdown(gdiplus_token_);
     gdiplus_token_ = 0;
   }
+}
+
+
+static std::string ComputeAvatarCacheKey(const std::string& data) {
+  uint64_t h = 1469598103934665603ULL;
+  for (unsigned char c : data) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 1099511628211ULL;
+  }
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%016llx_%zu",
+           static_cast<unsigned long long>(h), data.size());
+  return std::string(buf);
+}
+
+std::shared_ptr<Gdiplus::Bitmap> BbblNativeOverlay::GetOrDecodeCachedAvatar(
+    const std::string& data_uri) {
+  if (data_uri.empty()) return nullptr;
+  const std::string key = ComputeAvatarCacheKey(data_uri);
+  auto it = avatar_cache_.find(key);
+  if (it != avatar_cache_.end()) {
+    return it->second;
+  }
+
+  // Check %TEMP%\BBBL\avatar_cache\<key>.img for instant disk-cached PFP
+  wchar_t temp_dir[MAX_PATH] = {0};
+  std::wstring disk_path;
+  if (GetTempPathW(MAX_PATH, temp_dir) > 0) {
+    std::wstring base_dir = std::wstring(temp_dir) + L"BBBL";
+    CreateDirectoryW(base_dir.c_str(), nullptr);
+    std::wstring cache_dir = base_dir + L"\\avatar_cache";
+    CreateDirectoryW(cache_dir.c_str(), nullptr);
+    std::wstring wkey(key.begin(), key.end());
+    disk_path = cache_dir + L"\\" + wkey + L".img";
+    if (GetFileAttributesW(disk_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      std::unique_ptr<Gdiplus::Bitmap> disk_bmp(Gdiplus::Bitmap::FromFile(disk_path.c_str(), FALSE));
+      if (disk_bmp && disk_bmp->GetLastStatus() == Gdiplus::Ok && disk_bmp->GetWidth() > 0) {
+        auto cloned = std::shared_ptr<Gdiplus::Bitmap>(
+            disk_bmp->Clone(0, 0, disk_bmp->GetWidth(), disk_bmp->GetHeight(), PixelFormat32bppPARGB));
+        if (cloned && cloned->GetLastStatus() == Gdiplus::Ok) {
+          if (avatar_cache_.size() >= 16) avatar_cache_.clear();
+          avatar_cache_[key] = cloned;
+          return cloned;
+        }
+      }
+    }
+  }
+
+  auto decoded = DecodeAvatarBitmap(data_uri);
+  if (!decoded) return nullptr;
+
+  // Persist raw decoded image bytes to temp cache in background-friendly way
+  if (!disk_path.empty()) {
+    auto comma = data_uri.find(',');
+    std::string payload = (comma != std::string::npos) ? data_uri.substr(comma + 1) : data_uri;
+    std::vector<uint8_t> raw = Base64Decode(payload);
+    if (!raw.empty()) {
+      std::ofstream out(disk_path, std::ios::binary | std::ios::trunc);
+      if (out.is_open()) {
+        out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+      }
+    }
+  }
+
+  std::shared_ptr<Gdiplus::Bitmap> shared(std::move(decoded));
+  if (avatar_cache_.size() >= 16) {
+    avatar_cache_.clear();
+  }
+  avatar_cache_[key] = shared;
+  return shared;
 }
 
 void BbblNativeOverlay::LoadBundledFonts() {
@@ -371,6 +565,9 @@ void BbblNativeOverlay::LoadBundledFonts() {
   for (const wchar_t* fn : files) {
     std::wstring path = fonts_dir + fn;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      if (AddFontResourceExW(path.c_str(), FR_PRIVATE, nullptr) > 0) {
+        registered_font_paths_.push_back(path);
+      }
       if (collection->AddFontFile(path.c_str()) == Gdiplus::Ok) {
         loaded_any = true;
       }
@@ -388,26 +585,31 @@ std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeFontPx(
     float size_px,
     INT preferred_style,
     INT fallback_style) const {
-  if (font_collection_) {
-    if (preferred_family != nullptr) {
-      Gdiplus::FontFamily fam(preferred_family, font_collection_.get());
-      if (fam.GetLastStatus() == Gdiplus::Ok) {
-        auto font = std::make_unique<Gdiplus::Font>(&fam, size_px, preferred_style, Gdiplus::UnitPixel);
-        if (font->GetLastStatus() == Gdiplus::Ok) {
-          return font;
-        }
+  auto try_family = [&](const wchar_t* name, INT style) -> std::unique_ptr<Gdiplus::Font> {
+    if (!font_collection_ || name == nullptr) return nullptr;
+    Gdiplus::FontFamily fam(name, font_collection_.get());
+    if (fam.GetLastStatus() != Gdiplus::Ok) return nullptr;
+    INT chosen_style = style;
+    if (!fam.IsStyleAvailable(chosen_style)) {
+      if (fam.IsStyleAvailable(Gdiplus::FontStyleRegular)) {
+        chosen_style = Gdiplus::FontStyleRegular;
+      } else if (fam.IsStyleAvailable(Gdiplus::FontStyleBold)) {
+        chosen_style = Gdiplus::FontStyleBold;
+      } else {
+        return nullptr;
       }
     }
-    if (secondary_family != nullptr) {
-      Gdiplus::FontFamily fam2(secondary_family, font_collection_.get());
-      if (fam2.GetLastStatus() == Gdiplus::Ok) {
-        auto font = std::make_unique<Gdiplus::Font>(&fam2, size_px, fallback_style, Gdiplus::UnitPixel);
-        if (font->GetLastStatus() == Gdiplus::Ok) {
-          return font;
-        }
-      }
+    auto font = std::make_unique<Gdiplus::Font>(&fam, size_px, chosen_style, Gdiplus::UnitPixel);
+    if (font->GetLastStatus() == Gdiplus::Ok) {
+      return font;
     }
-  }
+    return nullptr;
+  };
+
+  if (auto f = try_family(preferred_family, preferred_style)) return f;
+  if (auto f = try_family(secondary_family, fallback_style)) return f;
+  if (auto f = try_family(preferred_family, Gdiplus::FontStyleRegular)) return f;
+  if (auto f = try_family(secondary_family, Gdiplus::FontStyleRegular)) return f;
   return std::make_unique<Gdiplus::Font>(fallback_family, size_px, fallback_style, Gdiplus::UnitPixel);
 }
 
@@ -619,7 +821,7 @@ void BbblNativeOverlay::ShowToast(const std::wstring& title,
   item.target_y = static_cast<double>(bottom_y);
   item.alpha = 0.02f;
   if (!is_error && !avatar_data.empty()) {
-    item.avatar_bmp = DecodeAvatarBitmap(avatar_data);
+    item.avatar_bmp = GetOrDecodeCachedAvatar(avatar_data);
   }
   toasts_.push_back(std::move(item));
 
@@ -1704,4 +1906,19 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
               Gdiplus::Color(255, 40, 18, 23),
               Gdiplus::Color(255, 127, 29, 29),
               Gdiplus::Color(255, 252, 165, 165));
+}
+
+
+void BbblNativeOverlay::NotifyFilesDropped(const std::vector<std::string>& paths) {
+  if (!channel_ || paths.empty()) return;
+  flutter::EncodableList list;
+  list.reserve(paths.size());
+  for (const auto& p : paths) {
+    list.emplace_back(p);
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("paths")] = flutter::EncodableValue(std::move(list));
+  channel_->InvokeMethod(
+      "onFilesDropped",
+      std::make_unique<flutter::EncodableValue>(std::move(payload)));
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 
 // Native Win32 winmm.dll WaveIn & PlaySoundW FFI bindings (100% pure Dart, zero external packages).
 typedef _WaveInGetNumDevsNative = Uint32 Function();
@@ -116,6 +117,7 @@ class VoiceNoteResult {
   const VoiceNoteResult({
     required this.success,
     this.dataUri,
+    this.wavBytes,
     this.durationSeconds = 0,
     this.waveform = const [],
     this.errorMessage,
@@ -123,6 +125,7 @@ class VoiceNoteResult {
 
   final bool success;
   final String? dataUri;
+  final Uint8List? wavBytes;
   final int durationSeconds;
   final List<double> waveform;
   final String? errorMessage;
@@ -131,31 +134,65 @@ class VoiceNoteResult {
 class VoicePlaybackState {
   const VoicePlaybackState({
     this.playingMessageId,
+    this.isPaused = false,
     this.progress = 0.0,
     this.elapsedSeconds = 0,
+    this.speed = 1.0,
   });
 
   final String? playingMessageId;
+  final bool isPaused;
   final double progress;
   final int elapsedSeconds;
+  final double speed;
 
-  bool get isPlaying => playingMessageId != null;
+  bool get hasActiveMessage => playingMessageId != null;
+  bool get isPlaying => playingMessageId != null && !isPaused;
 }
 
-/// Pure native Windows Win32 Voice Message Recorder & Player (like Discord / Telegram).
+Uint8List _buildWavInIsolate(Uint8List pcm) {
+  const sampleRate = 11025;
+  const channels = 1;
+  const bitsPerSample = 16;
+  const bytesPerSample = 2;
+  final totalSize = 44 + pcm.length;
+  final out = Uint8List(totalSize);
+  final bd = ByteData.sublistView(out);
+  out.setRange(0, 4, ascii.encode('RIFF'));
+  bd.setUint32(4, 36 + pcm.length, Endian.little);
+  out.setRange(8, 12, ascii.encode('WAVE'));
+  out.setRange(12, 16, ascii.encode('fmt '));
+  bd.setUint32(16, 16, Endian.little);
+  bd.setUint16(20, 1, Endian.little);
+  bd.setUint16(22, channels, Endian.little);
+  bd.setUint32(24, sampleRate, Endian.little);
+  bd.setUint32(28, sampleRate * channels * bytesPerSample, Endian.little);
+  bd.setUint16(32, channels * bytesPerSample, Endian.little);
+  bd.setUint16(34, bitsPerSample, Endian.little);
+  out.setRange(36, 40, ascii.encode('data'));
+  bd.setUint32(40, pcm.length, Endian.little);
+  out.setRange(44, totalSize, pcm);
+  return out;
+}
+
+/// Pure native Windows Win32 Voice Message Recorder & Player (like Telegram Desktop).
 /// Records compact 11025Hz 16-bit mono PCM WAV directly from the selected microphone
-/// and plays back received/sent voice notes from memory with live waveform progress.
+/// and plays back received/sent voice notes with Play/Pause, interactive waveform seeking,
+/// and 1x / 1.5x / 2x playback speed.
 class AudioSttService {
   static const int _sampleRate = 11025;
   static const int _bitsPerSample = 16;
   static const int _channels = 1;
   static const int _bytesPerSample = 2;
-  static const int _maxRecordSeconds = 30;
-  static const int _bufferBytes = _sampleRate * _bytesPerSample * _maxRecordSeconds;
+  static const int _maxRecordSeconds = 60;
+  static const int _bufferBytes =
+      _sampleRate * _bytesPerSample * _maxRecordSeconds;
 
   static const int _sndAsync = 0x0001;
   static const int _sndNoDefault = 0x0002;
   static const int _sndMemory = 0x0004;
+
+  static const List<double> supportedSpeeds = <double>[1.0, 1.5, 2.0];
 
   MicHealthState _health = MicHealthState.ready;
   MicHealthState get health => _health;
@@ -190,6 +227,14 @@ class AudioSttService {
   VoicePlaybackState _playbackState = const VoicePlaybackState();
   VoicePlaybackState get playbackState => _playbackState;
 
+  double _playbackSpeed = 1.0;
+  double get playbackSpeed => _playbackSpeed;
+
+  // Cached active track for pause/resume/seek/speed switching
+  String? _activeTrackId;
+  Uint8List? _activeTrackWavBytes;
+  int _activeTrackDurationSec = 1;
+
   // Active Win32 recording handles
   int _hWaveIn = 0;
   Pointer<Uint8>? _waveHdrPtr;
@@ -202,7 +247,9 @@ class AudioSttService {
 
   Future<List<AudioInputDevice>> refreshMicrophones() async {
     if (!Platform.isWindows) {
-      _devices = const [AudioInputDevice(deviceId: -1, name: 'Default Microphone')];
+      _devices = const [
+        AudioInputDevice(deviceId: -1, name: 'Default Microphone'),
+      ];
       _setHealth(MicHealthState.ready);
       _statusDetail = 'Ready';
       return _devices;
@@ -214,9 +261,12 @@ class AudioSttService {
 
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
-      final getNumDevs =
-          winmm.lookupFunction<_WaveInGetNumDevsNative, _WaveInGetNumDevsDart>('waveInGetNumDevs');
-      final getDevCaps = winmm.lookupFunction<_WaveInGetDevCapsWNative, _WaveInGetDevCapsWDart>(
+      final getNumDevs = winmm
+          .lookupFunction<_WaveInGetNumDevsNative, _WaveInGetNumDevsDart>(
+        'waveInGetNumDevs',
+      );
+      final getDevCaps = winmm
+          .lookupFunction<_WaveInGetDevCapsWNative, _WaveInGetDevCapsWDart>(
         'waveInGetDevCapsW',
       );
 
@@ -224,7 +274,8 @@ class AudioSttService {
       if (count == 0) {
         _devices = const [];
         _setHealth(MicHealthState.noMicrophone);
-        _statusDetail = 'No microphone detected. Plug in a microphone and click Refresh.';
+        _statusDetail =
+            'No microphone detected. Plug in a microphone and click Refresh.';
         return _devices;
       }
 
@@ -247,7 +298,8 @@ class AudioSttService {
 
       _devices = found;
       _setHealth(MicHealthState.ready);
-      _statusDetail = '${count == 1 ? '1 microphone' : '$count microphones'} ready';
+      _statusDetail =
+          '${count == 1 ? '1 microphone' : '$count microphones'} ready';
     } catch (e) {
       _setHealth(MicHealthState.error);
       _statusDetail = 'Audio subsystem check failed: $e';
@@ -255,11 +307,14 @@ class AudioSttService {
     return _devices;
   }
 
-  /// Opens Windows Settings -> Privacy -> Microphone directly.
   Future<void> openMicrophonePrivacySettings() async {
     if (!Platform.isWindows) return;
     try {
-      await Process.start('cmd', ['/c', 'start', '', 'ms-settings:privacy-microphone'], runInShell: false);
+      await Process.start(
+        'cmd',
+        ['/c', 'start', '', 'ms-settings:privacy-microphone'],
+        runInShell: false,
+      );
     } catch (_) {}
   }
 
@@ -280,12 +335,17 @@ class AudioSttService {
 
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
-      final waveInOpen = winmm.lookupFunction<_WaveInOpenNative, _WaveInOpenDart>('waveInOpen');
-      final waveInPrepareHeader = winmm.lookupFunction<_WaveInPrepareHeaderNative,
+      final waveInOpen = winmm
+          .lookupFunction<_WaveInOpenNative, _WaveInOpenDart>('waveInOpen');
+      final waveInPrepareHeader = winmm.lookupFunction<
+          _WaveInPrepareHeaderNative,
           _WaveInPrepareHeaderDart>('waveInPrepareHeader');
-      final waveInAddBuffer =
-          winmm.lookupFunction<_WaveInAddBufferNative, _WaveInAddBufferDart>('waveInAddBuffer');
-      final waveInStart = winmm.lookupFunction<_WaveInStartNative, _WaveInStartDart>('waveInStart');
+      final waveInAddBuffer = winmm
+          .lookupFunction<_WaveInAddBufferNative, _WaveInAddBufferDart>(
+        'waveInAddBuffer',
+      );
+      final waveInStart = winmm
+          .lookupFunction<_WaveInStartNative, _WaveInStartDart>('waveInStart');
 
       final wfx = calloc<Uint8>(18);
       final wfxData = ByteData.sublistView(wfx.asTypedList(18));
@@ -308,7 +368,8 @@ class AudioSttService {
         calloc.free(hwiPtr);
         if (openRes == 4 || openRes == 5 || openRes == 32) {
           _setHealth(MicHealthState.permissionDenied);
-          _statusDetail = 'Microphone access blocked or busy. Check Windows Mic Privacy.';
+          _statusDetail =
+              'Microphone access blocked or busy. Check Windows Mic Privacy.';
         } else {
           _setHealth(MicHealthState.error);
           _statusDetail = 'Could not open microphone (error $openRes).';
@@ -345,8 +406,11 @@ class AudioSttService {
 
       _levelPollTimer?.cancel();
       _levelPollTimer = Timer.periodic(const Duration(milliseconds: 90), (_) {
-        if (!_isRecording || _pcmBufPtr == null || _recordStartedAt == null) return;
-        final elapsedMs = DateTime.now().difference(_recordStartedAt!).inMilliseconds;
+        if (!_isRecording || _pcmBufPtr == null || _recordStartedAt == null) {
+          return;
+        }
+        final elapsedMs =
+            DateTime.now().difference(_recordStartedAt!).inMilliseconds;
         final approxOffset = ((elapsedMs * _sampleRate * _bytesPerSample) ~/ 1000)
             .clamp(0, _bufferBytes - 512);
         final slice = _pcmBufPtr!.asTypedList(_bufferBytes);
@@ -362,7 +426,9 @@ class AudioSttService {
         final rms = samples > 0 ? sqrt(sumSq / samples) / 32768.0 : 0.0;
         final lvl = (rms * 5.2).clamp(0.08, 1.0);
         _capturedLevels.add(lvl);
-        _levelController.add(lvl);
+        if (!_levelController.isClosed) {
+          _levelController.add(lvl);
+        }
       });
 
       return true;
@@ -380,30 +446,40 @@ class AudioSttService {
     _isRecording = false;
     _levelPollTimer?.cancel();
     _levelPollTimer = null;
-    _levelController.add(0.0);
+    if (!_levelController.isClosed) {
+      _levelController.add(0.0);
+    }
     _cleanupRecordingHandles();
     _setHealth(MicHealthState.ready);
     _statusDetail = 'Ready to record voice messages';
   }
 
-  /// Stops recording and returns a compact base64 WAV data URI + 24-bar waveform.
-  VoiceNoteResult stopRecordingAsVoiceNote() {
-    if (!_isRecording || _hWaveIn == 0 || _waveHdrPtr == null || _pcmBufPtr == null) {
-      return const VoiceNoteResult(success: false, errorMessage: 'Not currently recording.');
+  /// Stops recording and encodes the WAV file off the UI thread.
+  Future<VoiceNoteResult> stopRecordingAsVoiceNoteAsync() async {
+    if (!_isRecording ||
+        _hWaveIn == 0 ||
+        _waveHdrPtr == null ||
+        _pcmBufPtr == null) {
+      return const VoiceNoteResult(
+        success: false,
+        errorMessage: 'Not currently recording.',
+      );
     }
 
     _isRecording = false;
     _levelPollTimer?.cancel();
     _levelPollTimer = null;
-    _levelController.add(0.0);
+    if (!_levelController.isClosed) {
+      _levelController.add(0.0);
+    }
 
     Uint8List pcmBytes = Uint8List(0);
-    int recordedLen = 0;
-
     try {
       final winmm = DynamicLibrary.open('winmm.dll');
-      final waveInStop = winmm.lookupFunction<_WaveInStopNative, _WaveInStopDart>('waveInStop');
-      final waveInReset = winmm.lookupFunction<_WaveInResetNative, _WaveInResetDart>('waveInReset');
+      final waveInStop = winmm
+          .lookupFunction<_WaveInStopNative, _WaveInStopDart>('waveInStop');
+      final waveInReset = winmm
+          .lookupFunction<_WaveInResetNative, _WaveInResetDart>('waveInReset');
 
       waveInStop(_hWaveIn);
       waveInReset(_hWaveIn);
@@ -411,7 +487,9 @@ class AudioSttService {
       final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
       final hdrView = ByteData.sublistView(_waveHdrPtr!.asTypedList(hdrSize));
       final bytesRecordedOffset = sizeOf<IntPtr>() == 8 ? 12 : 8;
-      recordedLen = hdrView.getUint32(bytesRecordedOffset, Endian.little).clamp(0, _bufferBytes);
+      final recordedLen = hdrView
+          .getUint32(bytesRecordedOffset, Endian.little)
+          .clamp(0, _bufferBytes);
       if (recordedLen > 0) {
         pcmBytes = Uint8List.fromList(_pcmBufPtr!.asTypedList(recordedLen));
       }
@@ -425,91 +503,372 @@ class AudioSttService {
     if (pcmBytes.length < 2200) {
       return const VoiceNoteResult(
         success: false,
-        errorMessage: 'Voice note too short. Hold or speak a little longer.',
+        errorMessage: 'Voice note too short. Speak a little longer.',
       );
     }
 
-    final durationSec = max(1, (pcmBytes.length / (_sampleRate * _bytesPerSample)).round());
-    final wavBytes = _buildWavFile(pcmBytes);
-    final dataUri = 'data:audio/wav;base64,${base64Encode(wavBytes)}';
-    final waveform = _downsampleWaveform(_capturedLevels, 24);
+    final durationSec =
+        max(1, (pcmBytes.length / (_sampleRate * _bytesPerSample)).round());
+    final wavBytes = await compute(_buildWavInIsolate, pcmBytes);
+    final waveform = _downsampleWaveform(_capturedLevels, 28);
 
     return VoiceNoteResult(
       success: true,
-      dataUri: dataUri,
+      wavBytes: wavBytes,
+      dataUri: 'data:audio/wav;base64,${base64Encode(wavBytes)}',
       durationSeconds: durationSec,
       waveform: waveform,
     );
   }
 
-  /// Plays a voice message WAV from base64 data URI via native Win32 `PlaySoundW`.
+  /// Synchronous wrapper kept for backward compatibility.
+  VoiceNoteResult stopRecordingAsVoiceNote() {
+    if (!_isRecording ||
+        _hWaveIn == 0 ||
+        _waveHdrPtr == null ||
+        _pcmBufPtr == null) {
+      return const VoiceNoteResult(
+        success: false,
+        errorMessage: 'Not currently recording.',
+      );
+    }
+
+    _isRecording = false;
+    _levelPollTimer?.cancel();
+    _levelPollTimer = null;
+    if (!_levelController.isClosed) {
+      _levelController.add(0.0);
+    }
+
+    Uint8List pcmBytes = Uint8List(0);
+    try {
+      final winmm = DynamicLibrary.open('winmm.dll');
+      final waveInStop = winmm
+          .lookupFunction<_WaveInStopNative, _WaveInStopDart>('waveInStop');
+      final waveInReset = winmm
+          .lookupFunction<_WaveInResetNative, _WaveInResetDart>('waveInReset');
+
+      waveInStop(_hWaveIn);
+      waveInReset(_hWaveIn);
+
+      final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
+      final hdrView = ByteData.sublistView(_waveHdrPtr!.asTypedList(hdrSize));
+      final bytesRecordedOffset = sizeOf<IntPtr>() == 8 ? 12 : 8;
+      final recordedLen = hdrView
+          .getUint32(bytesRecordedOffset, Endian.little)
+          .clamp(0, _bufferBytes);
+      if (recordedLen > 0) {
+        pcmBytes = Uint8List.fromList(_pcmBufPtr!.asTypedList(recordedLen));
+      }
+    } finally {
+      _cleanupRecordingHandles();
+    }
+
+    _setHealth(MicHealthState.ready);
+    _statusDetail = 'Ready to record voice messages';
+
+    if (pcmBytes.length < 2200) {
+      return const VoiceNoteResult(
+        success: false,
+        errorMessage: 'Voice note too short. Speak a little longer.',
+      );
+    }
+
+    final durationSec =
+        max(1, (pcmBytes.length / (_sampleRate * _bytesPerSample)).round());
+    final wavBytes = _buildWavInIsolate(pcmBytes);
+    final waveform = _downsampleWaveform(_capturedLevels, 28);
+
+    return VoiceNoteResult(
+      success: true,
+      wavBytes: wavBytes,
+      dataUri: 'data:audio/wav;base64,${base64Encode(wavBytes)}',
+      durationSeconds: durationSec,
+      waveform: waveform,
+    );
+  }
+
+  /// Toggles Play / Pause for a voice message given its data URI.
   void togglePlayVoiceNote({
     required String messageId,
     required String dataUri,
     required int durationSeconds,
   }) {
     if (_playbackState.playingMessageId == messageId) {
-      stopPlayback();
+      if (_playbackState.isPlaying) {
+        pausePlayback();
+      } else {
+        resumePlayback();
+      }
       return;
     }
-    stopPlayback();
-    if (!Platform.isWindows) return;
-
     try {
       final comma = dataUri.indexOf(',');
       final rawB64 = comma >= 0 ? dataUri.substring(comma + 1) : dataUri;
       final wavBytes = base64Decode(rawB64);
-      if (wavBytes.length < 44) return;
+      togglePlayVoiceNoteBytes(
+        messageId: messageId,
+        wavBytes: wavBytes,
+        durationSeconds: durationSeconds,
+      );
+    } catch (_) {
+      stopPlayback();
+    }
+  }
 
-      _playBufPtr = calloc<Uint8>(wavBytes.length);
-      _playBufPtr!.asTypedList(wavBytes.length).setAll(0, wavBytes);
+  /// Toggles Play / Pause for a voice message given raw WAV bytes.
+  void togglePlayVoiceNoteBytes({
+    required String messageId,
+    required Uint8List wavBytes,
+    required int durationSeconds,
+  }) {
+    if (_playbackState.playingMessageId == messageId) {
+      if (_playbackState.isPlaying) {
+        pausePlayback();
+      } else {
+        resumePlayback();
+      }
+      return;
+    }
+    if (wavBytes.length < 44) return;
+    _activeTrackId = messageId;
+    _activeTrackWavBytes = wavBytes;
+    _activeTrackDurationSec = max(1, durationSeconds);
+    _startPlaybackFromFraction(0.0);
+  }
 
-      final winmm = DynamicLibrary.open('winmm.dll');
-      final playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
-      playSoundW(_playBufPtr!.cast<Void>(), 0, _sndMemory | _sndAsync | _sndNoDefault);
+  /// Pauses active voice playback while keeping current progress for resume.
+  void pausePlayback() {
+    if (!_playbackState.isPlaying) return;
+    _stopNativeAudioOnly();
+    _playbackState = VoicePlaybackState(
+      playingMessageId: _playbackState.playingMessageId,
+      isPaused: true,
+      progress: _playbackState.progress,
+      elapsedSeconds: _playbackState.elapsedSeconds,
+      speed: _playbackSpeed,
+    );
+    _emitPlaybackState();
+  }
 
-      final startedAt = DateTime.now();
-      final totalMs = max(1000, durationSeconds * 1000);
+  /// Resumes paused voice playback from its exact progress position.
+  void resumePlayback() {
+    if (_activeTrackId == null || _activeTrackWavBytes == null) return;
+    final resumeFrac = _playbackState.progress >= 0.98
+        ? 0.0
+        : _playbackState.progress.clamp(0.0, 0.99);
+    _startPlaybackFromFraction(resumeFrac);
+  }
+
+  /// Seeks to a normalized position `0.0..1.0` inside the voice message.
+  /// If a different message is tapped on its waveform, loads and starts playing from that point.
+  void seekVoiceNote({
+    required String messageId,
+    required double fraction,
+    Uint8List? wavBytes,
+    String? dataUri,
+    int? durationSeconds,
+  }) {
+    final clamped = fraction.clamp(0.0, 0.98);
+    if (_activeTrackId != messageId) {
+      Uint8List? bytes = wavBytes;
+      if (bytes == null && dataUri != null && dataUri.isNotEmpty) {
+        try {
+          final comma = dataUri.indexOf(',');
+          final rawB64 = comma >= 0 ? dataUri.substring(comma + 1) : dataUri;
+          bytes = base64Decode(rawB64);
+        } catch (_) {}
+      }
+      if (bytes == null || bytes.length < 44) return;
+      _activeTrackId = messageId;
+      _activeTrackWavBytes = bytes;
+      _activeTrackDurationSec = max(1, durationSeconds ?? 1);
+      _startPlaybackFromFraction(clamped);
+      return;
+    }
+
+    if (_playbackState.isPlaying) {
+      _startPlaybackFromFraction(clamped);
+    } else {
       _playbackState = VoicePlaybackState(
         playingMessageId: messageId,
-        progress: 0.02,
-        elapsedSeconds: 0,
+        isPaused: true,
+        progress: clamped,
+        elapsedSeconds: (clamped * _activeTrackDurationSec).round(),
+        speed: _playbackSpeed,
       );
-      _playbackController.add(_playbackState);
+      _emitPlaybackState();
+    }
+  }
 
-      _playTimer = Timer.periodic(const Duration(milliseconds: 80), (t) {
-        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
-        if (elapsedMs >= totalMs) {
+  /// Cycles playback speed `1.0x -> 1.5x -> 2.0x -> 1.0x` and restarts seamlessly if playing.
+  double cyclePlaybackSpeed() {
+    final idx = supportedSpeeds.indexWhere((s) => (s - _playbackSpeed).abs() < 0.05);
+    _playbackSpeed = supportedSpeeds[(idx + 1) % supportedSpeeds.length];
+    if (_playbackState.isPlaying && _activeTrackId != null) {
+      _startPlaybackFromFraction(_playbackState.progress.clamp(0.0, 0.98));
+    } else {
+      _playbackState = VoicePlaybackState(
+        playingMessageId: _playbackState.playingMessageId,
+        isPaused: _playbackState.isPaused,
+        progress: _playbackState.progress,
+        elapsedSeconds: _playbackState.elapsedSeconds,
+        speed: _playbackSpeed,
+      );
+      _emitPlaybackState();
+    }
+    return _playbackSpeed;
+  }
+
+  /// Slices a PCM WAV starting at [startFraction] and adjusts header sample rate for [speed].
+  Uint8List _sliceAndSpeedWav(
+    Uint8List originalWav,
+    double startFraction,
+    double speed,
+  ) {
+    if (originalWav.length <= 44) return originalWav;
+    try {
+      final bd = ByteData.sublistView(originalWav);
+      final channels = bd.getUint16(22, Endian.little).clamp(1, 2);
+      final origRate = bd.getUint32(24, Endian.little).clamp(4000, 96000);
+      final bitsPerSample = bd.getUint16(34, Endian.little).clamp(8, 32);
+      final blockAlign = max(1, channels * (bitsPerSample ~/ 8));
+
+      // Locate 'data' chunk offset safely (standard is 44)
+      int dataOffset = 44;
+      int dataLength = originalWav.length - 44;
+      int pos = 12;
+      while (pos + 8 <= originalWav.length) {
+        final chunkId = ascii.decode(
+          originalWav.sublist(pos, pos + 4),
+          allowInvalid: true,
+        );
+        final chunkSize = bd.getUint32(pos + 4, Endian.little);
+        if (chunkId == 'data') {
+          dataOffset = pos + 8;
+          dataLength = min(chunkSize, originalWav.length - dataOffset);
+          break;
+        }
+        pos += 8 + chunkSize;
+      }
+
+      if (dataLength <= blockAlign) return originalWav;
+
+      final rawSkip = (dataLength * startFraction.clamp(0.0, 0.98)).floor();
+      final alignedSkip = (rawSkip ~/ blockAlign) * blockAlign;
+      final slicedPcm = Uint8List.sublistView(
+        originalWav,
+        dataOffset + alignedSkip,
+        dataOffset + dataLength,
+      );
+
+      final scaledRate = (origRate * speed).round().clamp(4000, 192000);
+      final out = Uint8List(44 + slicedPcm.length);
+      final outBd = ByteData.sublistView(out);
+      out.setRange(0, 4, ascii.encode('RIFF'));
+      outBd.setUint32(4, 36 + slicedPcm.length, Endian.little);
+      out.setRange(8, 12, ascii.encode('WAVE'));
+      out.setRange(12, 16, ascii.encode('fmt '));
+      outBd.setUint32(16, 16, Endian.little);
+      outBd.setUint16(20, 1, Endian.little);
+      outBd.setUint16(22, channels, Endian.little);
+      outBd.setUint32(24, scaledRate, Endian.little);
+      outBd.setUint32(28, scaledRate * blockAlign, Endian.little);
+      outBd.setUint16(32, blockAlign, Endian.little);
+      outBd.setUint16(34, bitsPerSample, Endian.little);
+      out.setRange(36, 40, ascii.encode('data'));
+      outBd.setUint32(40, slicedPcm.length, Endian.little);
+      out.setRange(44, out.length, slicedPcm);
+      return out;
+    } catch (_) {
+      return originalWav;
+    }
+  }
+
+  void _startPlaybackFromFraction(double startFraction) {
+    _stopNativeAudioOnly();
+    final msgId = _activeTrackId;
+    final wav = _activeTrackWavBytes;
+    if (msgId == null || wav == null || wav.length < 44) return;
+    if (!Platform.isWindows) return;
+
+    try {
+      final prepared = _sliceAndSpeedWav(wav, startFraction, _playbackSpeed);
+      _playBufPtr = calloc<Uint8>(prepared.length);
+      _playBufPtr!.asTypedList(prepared.length).setAll(0, prepared);
+
+      final winmm = DynamicLibrary.open('winmm.dll');
+      final playSoundW = winmm
+          .lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
+      playSoundW(
+        _playBufPtr!.cast<Void>(),
+        0,
+        _sndMemory | _sndAsync | _sndNoDefault,
+      );
+
+      final startedAt = DateTime.now();
+      final totalAudioMs = max(1000, _activeTrackDurationSec * 1000);
+      final baseOffsetMs = (totalAudioMs * startFraction).round();
+
+      _playbackState = VoicePlaybackState(
+        playingMessageId: msgId,
+        isPaused: false,
+        progress: startFraction.clamp(0.0, 1.0),
+        elapsedSeconds: baseOffsetMs ~/ 1000,
+        speed: _playbackSpeed,
+      );
+      _emitPlaybackState();
+
+      _playTimer = Timer.periodic(const Duration(milliseconds: 65), (_) {
+        final wallElapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        final audioPosMs =
+            baseOffsetMs + (wallElapsedMs * _playbackSpeed).round();
+        if (audioPosMs >= totalAudioMs) {
           stopPlayback();
           return;
         }
         _playbackState = VoicePlaybackState(
-          playingMessageId: messageId,
-          progress: (elapsedMs / totalMs).clamp(0.0, 1.0),
-          elapsedSeconds: elapsedMs ~/ 1000,
+          playingMessageId: msgId,
+          isPaused: false,
+          progress: (audioPosMs / totalAudioMs).clamp(0.0, 1.0),
+          elapsedSeconds: audioPosMs ~/ 1000,
+          speed: _playbackSpeed,
         );
-        _playbackController.add(_playbackState);
+        _emitPlaybackState();
       });
     } catch (_) {
       stopPlayback();
     }
   }
 
-  void stopPlayback() {
+  void _stopNativeAudioOnly() {
     _playTimer?.cancel();
     _playTimer = null;
     if (Platform.isWindows && _playBufPtr != null) {
       try {
         final winmm = DynamicLibrary.open('winmm.dll');
-        final playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
+        final playSoundW = winmm
+            .lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
         playSoundW(nullptr, 0, 0);
       } catch (_) {}
       calloc.free(_playBufPtr!);
       _playBufPtr = null;
     }
-    if (_playbackState.isPlaying) {
-      _playbackState = const VoicePlaybackState();
+  }
+
+  void _emitPlaybackState() {
+    if (!_playbackController.isClosed) {
       _playbackController.add(_playbackState);
+    }
+  }
+
+  void stopPlayback() {
+    _stopNativeAudioOnly();
+    _activeTrackId = null;
+    _activeTrackWavBytes = null;
+    if (_playbackState.hasActiveMessage) {
+      _playbackState = VoicePlaybackState(speed: _playbackSpeed);
+      _emitPlaybackState();
     }
   }
 
@@ -530,34 +889,14 @@ class AudioSttService {
     return out;
   }
 
-  Uint8List _buildWavFile(Uint8List pcm) {
-    final totalSize = 44 + pcm.length;
-    final out = Uint8List(totalSize);
-    final bd = ByteData.sublistView(out);
-    out.setRange(0, 4, ascii.encode('RIFF'));
-    bd.setUint32(4, 36 + pcm.length, Endian.little);
-    out.setRange(8, 12, ascii.encode('WAVE'));
-    out.setRange(12, 16, ascii.encode('fmt '));
-    bd.setUint32(16, 16, Endian.little);
-    bd.setUint16(20, 1, Endian.little);
-    bd.setUint16(22, _channels, Endian.little);
-    bd.setUint32(24, _sampleRate, Endian.little);
-    bd.setUint32(28, _sampleRate * _channels * _bytesPerSample, Endian.little);
-    bd.setUint16(32, _channels * _bytesPerSample, Endian.little);
-    bd.setUint16(34, _bitsPerSample, Endian.little);
-    out.setRange(36, 40, ascii.encode('data'));
-    bd.setUint32(40, pcm.length, Endian.little);
-    out.setRange(44, totalSize, pcm);
-    return out;
-  }
-
   void _cleanupRecordingHandles() {
     if (_hWaveIn != 0) {
       try {
         final winmm = DynamicLibrary.open('winmm.dll');
         final unprep = winmm.lookupFunction<_WaveInUnprepareHeaderNative,
             _WaveInUnprepareHeaderDart>('waveInUnprepareHeader');
-        final close = winmm.lookupFunction<_WaveInCloseNative, _WaveInCloseDart>('waveInClose');
+        final close = winmm
+            .lookupFunction<_WaveInCloseNative, _WaveInCloseDart>('waveInClose');
         if (_waveHdrPtr != null) {
           final hdrSize = sizeOf<IntPtr>() == 8 ? 48 : 32;
           unprep(_hWaveIn, _waveHdrPtr!, hdrSize);

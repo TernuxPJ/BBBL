@@ -13,6 +13,7 @@ import '../../core/utils/formatters.dart';
 import '../../core/utils/image_compressor.dart';
 import '../../core/utils/text_direction_helper.dart';
 import '../../services/audio_stt_service.dart';
+import '../../services/native_overlay_service.dart';
 import '../../services/ws_service.dart';
 import '../../widgets/apple_emoji.dart';
 import '../../widgets/bbbl_avatar.dart';
@@ -44,8 +45,8 @@ class _ChatPanelState extends State<ChatPanel> {
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _inputFocus = FocusNode();
 
-  String? _stagedImageDataUri;
   Uint8List? _stagedImageBytes;
+  String _stagedImageName = 'photo.jpg';
 
   ChatMessage? _replyingTo;
   ChatMessage? _editingMessage;
@@ -53,11 +54,13 @@ class _ChatPanelState extends State<ChatPanel> {
   String _searchQuery = '';
 
   bool _isRecordingVoice = false;
-  int _recordSeconds = 0;
-  final List<double> _liveBars = List<double>.filled(20, 0.16, growable: true);
+  final ValueNotifier<int> _recordSecondsNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<List<double>> _liveBarsNotifier =
+      ValueNotifier<List<double>>(List<double>.filled(24, 0.16));
   Timer? _recordTicker;
   StreamSubscription<double>? _levelSub;
   StreamSubscription<VoicePlaybackState>? _playbackSub;
+  StreamSubscription<List<String>>? _dropSub;
   final ValueNotifier<VoicePlaybackState> _playbackNotifier = ValueNotifier<VoicePlaybackState>(const VoicePlaybackState());
 
   Timer? _typingStopTimer;
@@ -71,15 +74,18 @@ class _ChatPanelState extends State<ChatPanel> {
     _playbackNotifier.value = widget.controller.audioStt.playbackState;
     _levelSub = widget.controller.audioStt.levelStream.listen((lvl) {
       if (mounted && _isRecordingVoice) {
-        setState(() {
-          if (_liveBars.length >= 20) _liveBars.removeAt(0);
-          _liveBars.add(lvl.clamp(0.14, 1.0));
-        });
+        final next = List<double>.from(_liveBarsNotifier.value);
+        if (next.length >= 24) next.removeAt(0);
+        next.add(lvl.clamp(0.14, 1.0));
+        _liveBarsNotifier.value = next;
       }
     });
     _scrollCtrl.addListener(_onScrollChanged);
     _playbackSub = widget.controller.audioStt.playbackStream.listen((st) {
       if (mounted) _playbackNotifier.value = st;
+    });
+    _dropSub = NativeOverlayService.droppedFilesStream.listen((paths) {
+      if (mounted) _handleExternalFilePaths(paths);
     });
   }
 
@@ -87,7 +93,10 @@ class _ChatPanelState extends State<ChatPanel> {
   void dispose() {
     _levelSub?.cancel();
     _playbackSub?.cancel();
+    _dropSub?.cancel();
     _playbackNotifier.dispose();
+    _recordSecondsNotifier.dispose();
+    _liveBarsNotifier.dispose();
     _recordTicker?.cancel();
     _typingStopTimer?.cancel();
     _inputCtrl.dispose();
@@ -173,23 +182,34 @@ class _ChatPanelState extends State<ChatPanel> {
       return;
     }
 
-    if (text.isEmpty && _stagedImageDataUri == null) return;
+    if (text.isEmpty && _stagedImageBytes == null) return;
 
-    final image = _stagedImageDataUri;
+    final stagedBytes = _stagedImageBytes;
+    final stagedName = _stagedImageName;
     final reply = _replyingTo;
     _inputCtrl.clear();
     setState(() {
-      _stagedImageDataUri = null;
       _stagedImageBytes = null;
+      _stagedImageName = 'photo.jpg';
       _replyingTo = null;
     });
     _sentTypingTrue = false;
     widget.controller.setTyping(false);
-    widget.controller.sendMessage(
-      body: text,
-      imageData: image,
-      replyTo: reply,
-    );
+    if (stagedBytes != null) {
+      unawaited(
+        widget.controller.sendImageWithProgress(
+          rawBytes: stagedBytes,
+          fileName: stagedName,
+          caption: text,
+          replyTo: reply,
+        ),
+      );
+    } else {
+      widget.controller.sendMessage(
+        body: text,
+        replyTo: reply,
+      );
+    }
     _scrollToBottom();
     _inputFocus.requestFocus();
   }
@@ -198,26 +218,12 @@ class _ChatPanelState extends State<ChatPanel> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.image,
-        allowMultiple: false,
+        allowMultiple: true,
       );
       if (result == null || result.files.isEmpty) return;
-      final path = result.files.first.path;
-      if (path == null) return;
-
-      final bytes = await File(path).readAsBytes();
-      final compressed = ImageCompressor.compressChatPhoto(bytes);
-      if (compressed == null) {
-        widget.controller.showToast(
-          title: 'Photo Error',
-          message: 'Could not decode or compress the selected image.',
-          isError: true,
-        );
-        return;
-      }
-      setState(() {
-        _stagedImageDataUri = compressed;
-        _stagedImageBytes = ImageCompressor.decodeDataUri(compressed);
-      });
+      final paths = result.files.map((f) => f.path).whereType<String>().toList();
+      if (paths.isEmpty) return;
+      await _handleExternalFilePaths(paths);
     } catch (e) {
       widget.controller.showToast(
         title: 'Photo Picker Error',
@@ -227,7 +233,7 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
-  static const int _maxFileBytes = 650 * 1024; // 650 KB raw (~867 KB base64, safely under 1 MiB WS frame limit)
+  static const int _maxFileBytes = BbblConstants.maxMediaUploadBytes; // 10 MB chunked upload limit
 
   static String _guessMimeType(String fileName) {
     final dot = fileName.lastIndexOf('.');
@@ -267,56 +273,172 @@ class _ChatPanelState extends State<ChatPanel> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
-        allowMultiple: false,
+        allowMultiple: true,
       );
       if (result == null || result.files.isEmpty) return;
-      final picked = result.files.first;
-      final path = picked.path;
-      if (path == null) return;
-
-      final file = File(path);
-      final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) {
-        widget.controller.showToast(
-          title: 'File Error',
-          message: 'Cannot send an empty file.',
-          isError: true,
-        );
-        return;
-      }
-      if (bytes.length > _maxFileBytes) {
-        widget.controller.showToast(
-          title: 'File Too Large',
-          message:
-              'Max file size is 650 KB (selected: ${BbblFormatters.formatBytes(bytes.length)}).',
-          isError: true,
-        );
-        return;
-      }
-
-      final fileName = picked.name.trim().isNotEmpty
-          ? picked.name.trim()
-          : path.split(Platform.pathSeparator).last;
-      final mime = _guessMimeType(fileName);
-      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
-      final reply = _replyingTo;
-      if (reply != null) {
-        setState(() => _replyingTo = null);
-      }
-      widget.controller.sendFileMessage(
-        fileName: fileName,
-        fileSizeBytes: bytes.length,
-        mimeType: mime,
-        fileDataUri: dataUri,
-        replyTo: reply,
-      );
-      _scrollToBottom();
+      final paths = result.files.map((f) => f.path).whereType<String>().toList();
+      if (paths.isEmpty) return;
+      await _handleExternalFilePaths(paths);
     } catch (e) {
       widget.controller.showToast(
         title: 'File Picker Error',
         message: '$e',
         isError: true,
       );
+    }
+  }
+
+  static bool _isImageExtension(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    if (dot < 0 || dot >= fileName.length - 1) return false;
+    final ext = fileName.substring(dot + 1).toLowerCase();
+    return const {'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'}.contains(ext);
+  }
+
+  Future<void> _stagePhotoBytes(
+    Uint8List rawBytes, {
+    String fileName = 'photo.jpg',
+    String toastTitle = 'Photo Ready',
+  }) async {
+    final compressed = await ImageCompressor.compressChatPhotoBytesAsync(rawBytes);
+    if (!mounted) return;
+    if (compressed == null) {
+      widget.controller.showToast(
+        title: 'Image Error',
+        message: 'Could not decode or compress the image.',
+        isError: true,
+      );
+      return;
+    }
+    setState(() {
+      _stagedImageBytes = compressed;
+      _stagedImageName = fileName;
+    });
+    _inputFocus.requestFocus();
+    widget.controller.showToast(
+      title: toastTitle,
+      message: 'Press Enter or Send to share, or add a caption.',
+    );
+  }
+
+  Future<void> _handleExternalFilePaths(List<String> rawPaths) async {
+    if (rawPaths.isEmpty) return;
+    final validFiles = <File>[];
+    for (final p in rawPaths) {
+      final f = File(p);
+      if (f.existsSync()) {
+        validFiles.add(f);
+      }
+    }
+    if (validFiles.isEmpty) return;
+
+    // Single dropped/pasted/picked image -> stage in composer preview tray for optional caption
+    if (validFiles.length == 1 && _isImageExtension(validFiles.first.path)) {
+      try {
+        final fileName = validFiles.first.path.split(Platform.pathSeparator).last;
+        final bytes = await validFiles.first.readAsBytes();
+        if (!mounted) return;
+        await _stagePhotoBytes(bytes, fileName: fileName, toastTitle: 'Photo Attached');
+      } catch (e) {
+        widget.controller.showToast(
+          title: 'Image Error',
+          message: '$e',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    // Multiple images or any files -> stream each with live upload progress bubble
+    var sentCount = 0;
+    final reply = _replyingTo;
+    if (reply != null) {
+      setState(() => _replyingTo = null);
+    }
+    for (final file in validFiles) {
+      try {
+        final fileName = file.path.split(Platform.pathSeparator).last;
+        final bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+
+        if (_isImageExtension(fileName)) {
+          unawaited(
+            widget.controller.sendImageWithProgress(
+              rawBytes: bytes,
+              fileName: fileName,
+              replyTo: sentCount == 0 ? reply : null,
+            ),
+          );
+          sentCount++;
+          continue;
+        }
+
+        if (bytes.length > _maxFileBytes) {
+          widget.controller.showToast(
+            title: 'File Too Large',
+            message:
+                '$fileName exceeds 10 MB (${BbblFormatters.formatBytes(bytes.length)}).',
+            isError: true,
+          );
+          continue;
+        }
+
+        final mime = _guessMimeType(fileName);
+        unawaited(
+          widget.controller.sendFileWithProgress(
+            rawBytes: bytes,
+            fileName: fileName,
+            mimeType: mime,
+            replyTo: sentCount == 0 ? reply : null,
+          ),
+        );
+        sentCount++;
+      } catch (e) {
+        widget.controller.showToast(
+          title: 'Attachment Error',
+          message: '$e',
+          isError: true,
+        );
+      }
+    }
+    if (sentCount > 0) {
+      _scrollToBottom();
+    }
+  }
+
+  Future<void> _handlePaste({required bool fallbackToTextField}) async {
+    final payload = await NativeOverlayService.readClipboard();
+    if (!mounted) return;
+
+    if (payload.type == 'image' && payload.imageBytes != null) {
+      await _stagePhotoBytes(
+        payload.imageBytes!,
+        fileName: 'pasted_image_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        toastTitle: 'Image Pasted',
+      );
+      return;
+    }
+
+    if (payload.type == 'files' && payload.filePaths.isNotEmpty) {
+      await _handleExternalFilePaths(payload.filePaths);
+      return;
+    }
+
+    if (fallbackToTextField) {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      final pasted = clip?.text;
+      if (pasted != null && pasted.isNotEmpty && mounted) {
+        final text = _inputCtrl.text;
+        final sel = _inputCtrl.selection;
+        final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
+        final end = sel.isValid && sel.end >= 0 ? sel.end : text.length;
+        final next = text.replaceRange(start, end, pasted);
+        _inputCtrl.value = TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: start + pasted.length),
+        );
+        _onInputChanged(next);
+      }
     }
   }
 
@@ -339,18 +461,17 @@ class _ChatPanelState extends State<ChatPanel> {
     }
 
     _recordTicker?.cancel();
+    _recordSecondsNotifier.value = 0;
+    _liveBarsNotifier.value = List<double>.filled(24, 0.16);
     setState(() {
       _isRecordingVoice = true;
-      _recordSeconds = 0;
-      _liveBars
-        ..clear()
-        ..addAll(List<double>.filled(20, 0.16));
     });
     _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_isRecordingVoice) return;
-      setState(() => _recordSeconds++);
-      if (_recordSeconds >= 29) {
-        _finishAndSendVoiceRecord();
+      final next = _recordSecondsNotifier.value + 1;
+      _recordSecondsNotifier.value = next;
+      if (next >= 59) {
+        unawaited(_finishAndSendVoiceRecord());
       }
     });
   }
@@ -358,20 +479,24 @@ class _ChatPanelState extends State<ChatPanel> {
   void _cancelVoiceRecord() {
     _recordTicker?.cancel();
     widget.controller.audioStt.cancelRecording();
+    _recordSecondsNotifier.value = 0;
     setState(() {
       _isRecordingVoice = false;
-      _recordSeconds = 0;
     });
   }
 
-  void _finishAndSendVoiceRecord() {
+  Future<void> _finishAndSendVoiceRecord() async {
     _recordTicker?.cancel();
-    final res = widget.controller.audioStt.stopRecordingAsVoiceNote();
+    final reply = _replyingTo;
     setState(() {
       _isRecordingVoice = false;
-      _recordSeconds = 0;
+      _replyingTo = null;
     });
-    if (!res.success || res.dataUri == null) {
+    _recordSecondsNotifier.value = 0;
+
+    final res = await widget.controller.audioStt.stopRecordingAsVoiceNoteAsync();
+    if (!mounted) return;
+    if (!res.success || res.wavBytes == null) {
       widget.controller.showToast(
         title: 'Voice Message',
         message: res.errorMessage ?? 'Could not record voice message.',
@@ -379,10 +504,13 @@ class _ChatPanelState extends State<ChatPanel> {
       );
       return;
     }
-    widget.controller.sendVoiceMessage(
-      audioDataUri: res.dataUri!,
-      durationSeconds: res.durationSeconds,
-      waveform: res.waveform,
+    unawaited(
+      widget.controller.sendVoiceMessageWithProgress(
+        wavBytes: res.wavBytes!,
+        durationSeconds: res.durationSeconds,
+        waveform: res.waveform,
+        replyTo: reply,
+      ),
     );
     _scrollToBottom();
   }
@@ -430,6 +558,7 @@ class _ChatPanelState extends State<ChatPanel> {
   void _onScrollChanged() {
     if (!_scrollCtrl.hasClients) return;
     final distFromBottom = _scrollCtrl.position.pixels;
+    widget.controller.setChatAtBottom(distFromBottom <= 80);
     final shouldShow = distFromBottom > 240;
     if (shouldShow != _showJumpToBottom) {
       setState(() => _showJumpToBottom = shouldShow);
@@ -438,11 +567,16 @@ class _ChatPanelState extends State<ChatPanel> {
 
   Future<void> _downloadMedia(ChatMessage msg) async {
     try {
-      final raw = msg.imageData;
-      if (raw == null || raw.isEmpty) return;
-      final commaIdx = raw.indexOf(',');
-      if (commaIdx < 0) return;
-      final bytes = base64Decode(raw.substring(commaIdx + 1));
+      final dl = await widget.controller.downloadMediaForMessage(msg);
+      final bytes = dl?.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        widget.controller.showToast(
+          title: 'Download Error',
+          message: dl?.errorMessage ?? 'Could not download attachment.',
+          isError: true,
+        );
+        return;
+      }
       final isAudio = msg.hasAudio;
       final isFile = msg.hasFile;
       final defaultName = isAudio
@@ -460,7 +594,7 @@ class _ChatPanelState extends State<ChatPanel> {
         fileName: defaultName,
       );
       if (savePath == null || savePath.trim().isEmpty) return;
-      await File(savePath).writeAsBytes(bytes);
+      await File(savePath).writeAsBytes(bytes, flush: true);
       widget.controller.showToast(
         title: isAudio ? 'Voice Saved' : (isFile ? 'File Saved' : 'Photo Saved'),
         message: 'Saved to $savePath',
@@ -472,6 +606,41 @@ class _ChatPanelState extends State<ChatPanel> {
         isError: true,
       );
     }
+  }
+
+  Future<void> _togglePlayVoiceForMessage(ChatMessage msg) async {
+    if (msg.isMediaRef) {
+      final dl = await widget.controller.downloadMediaForMessage(msg);
+      final bytes = dl?.bytes;
+      if (bytes == null || bytes.length < 44) return;
+      widget.controller.audioStt.togglePlayVoiceNoteBytes(
+        messageId: msg.id,
+        wavBytes: bytes,
+        durationSeconds: msg.audioDurationSeconds,
+      );
+      return;
+    }
+    if (msg.imageData == null || msg.imageData!.isEmpty) return;
+    widget.controller.audioStt.togglePlayVoiceNote(
+      messageId: msg.id,
+      dataUri: msg.imageData!,
+      durationSeconds: msg.audioDurationSeconds,
+    );
+  }
+
+  Future<void> _seekVoiceForMessage(ChatMessage msg, double fraction) async {
+    Uint8List? bytes;
+    if (msg.isMediaRef) {
+      final dl = await widget.controller.downloadMediaForMessage(msg);
+      bytes = dl?.bytes;
+    }
+    widget.controller.audioStt.seekVoiceNote(
+      messageId: msg.id,
+      fraction: fraction,
+      wavBytes: bytes,
+      dataUri: msg.isMediaRef ? null : msg.imageData,
+      durationSeconds: msg.audioDurationSeconds,
+    );
   }
 
   Future<void> _exportChat({required bool asJson}) async {
@@ -699,9 +868,15 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
-  void _openPhotoViewer(ChatMessage msg) {
-    final bytes = ImageCompressor.decodeDataUri(msg.imageData);
-    if (bytes == null) return;
+  Future<void> _openPhotoViewer(ChatMessage msg) async {
+    Uint8List? bytes;
+    if (msg.isMediaRef) {
+      final dl = await widget.controller.downloadMediaForMessage(msg);
+      bytes = dl?.bytes;
+    } else {
+      bytes = ImageCompressor.decodeDataUri(msg.imageData);
+    }
+    if (bytes == null || !mounted) return;
     showBbblAnimatedDialog<void>(
       context: context,
       barrierLabel: 'Photo Viewer',
@@ -784,7 +959,12 @@ class _ChatPanelState extends State<ChatPanel> {
     final proxy = c.settings.proxySettings;
     final proxyActive = proxy.mode != ProxyMode.disabled;
 
-    return ColoredBox(
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyV, control: true): () =>
+            _handlePaste(fallbackToTextField: false),
+      },
+      child: ColoredBox(
       color: BbblColors.bg,
       child: Column(
         children: [
@@ -1027,7 +1207,7 @@ class _ChatPanelState extends State<ChatPanel> {
                         child: Text(
                           query.isNotEmpty
                               ? 'No messages matching "$query".'
-                              : 'No messages yet — send a text, photo, or voice note.',
+                              : 'No messages yet — send a text, photo, file, or voice note (Drag & Drop or Ctrl+V).',
                           style: const TextStyle(
                             fontSize: 13,
                             color: BbblColors.textMuted,
@@ -1074,12 +1254,14 @@ class _ChatPanelState extends State<ChatPanel> {
                                       ? c.settings.avatarData
                                       : friend?.avatarData,
                                   playbackNotifier: _playbackNotifier,
-                                  onToggleVoice: () => c.audioStt.togglePlayVoiceNote(
-                                    messageId: msg.id,
-                                    dataUri: msg.imageData!,
-                                    durationSeconds: msg.audioDurationSeconds,
-                                  ),
+                                  downloadsNotifier: c.downloadsNotifier,
+                                  onToggleVoice: () => _togglePlayVoiceForMessage(msg),
+                                  onSeekVoice: (frac) => _seekVoiceForMessage(msg, frac),
+                                  onCycleSpeed: () => c.audioStt.cyclePlaybackSpeed(),
                                   onDownloadMedia: () => _downloadMedia(msg),
+                                  onOpenMedia: () => c.openDownloadedMedia(msg),
+                                  onShowInFolder: () => c.showMediaInFolder(msg),
+                                  onFetchMedia: () => c.downloadMediaForMessage(msg),
                                   onOpenPhoto: () => _openPhotoViewer(msg),
                                   onReply: () => _startReply(msg),
                                   onEdit: () => _startEdit(msg),
@@ -1130,6 +1312,27 @@ class _ChatPanelState extends State<ChatPanel> {
                             ),
                         ],
                       ),
+          ),
+
+          // Live Optimistic Upload Progress Bubbles (Voice, Images, Files)
+          ValueListenableBuilder<List<PendingMediaUpload>>(
+            valueListenable: c.pendingUploadsNotifier,
+            builder: (context, pendingList, _) {
+              if (pendingList.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: pendingList.map((u) {
+                    return _PendingUploadCard(
+                      upload: u,
+                      onCancel: () => c.cancelMediaUpload(u.clientId),
+                      onRetry: () => c.retryMediaUpload(u.clientId),
+                    );
+                  }).toList(),
+                ),
+              );
+            },
           ),
 
           // Reply / Edit Banner above Composer
@@ -1220,7 +1423,7 @@ class _ChatPanelState extends State<ChatPanel> {
                   IconButton(
                     onPressed: () => setState(() {
                       _stagedImageBytes = null;
-                      _stagedImageDataUri = null;
+                      _stagedImageName = 'photo.jpg';
                     }),
                     icon: const BbblIcon('close', size: 15, color: BbblColors.textSecondary),
                   ),
@@ -1235,6 +1438,7 @@ class _ChatPanelState extends State<ChatPanel> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -1287,46 +1491,83 @@ class _ChatPanelState extends State<ChatPanel> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            _formatDuration(_recordSeconds),
-            style: BbblTheme.monoStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: BbblColors.textPrimary,
+          ValueListenableBuilder<int>(
+            valueListenable: _recordSecondsNotifier,
+            builder: (_, sec, __) => Text(
+              _formatDuration(sec),
+              style: BbblTheme.monoStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: BbblColors.textPrimary,
+              ),
             ),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: SizedBox(
               height: 24,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: _liveBars.map((lvl) {
-                  return Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                      child: Container(
-                        height: (lvl * 22).clamp(3.0, 22.0),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(2),
+              child: ValueListenableBuilder<List<double>>(
+                valueListenable: _liveBarsNotifier,
+                builder: (_, bars, __) => Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: bars.map((lvl) {
+                    return Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 1.3),
+                        child: Container(
+                          height: (lvl * 22).clamp(3.0, 22.0),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                }).toList(),
+                    );
+                  }).toList(),
+                ),
               ),
             ),
           ),
           const SizedBox(width: 12),
-          TextButton(
-            onPressed: _cancelVoiceRecord,
-            child: const Text('Cancel', style: TextStyle(color: BbblColors.textSecondary)),
+          Tooltip(
+            message: 'Cancel Recording',
+            child: InkWell(
+              onTap: _cancelVoiceRecord,
+              borderRadius: BorderRadius.circular(8),
+              splashFactory: NoSplash.splashFactory,
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: BbblColors.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: BbblColors.border),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BbblIcon('trash', size: 13.5, color: BbblColors.danger),
+                    SizedBox(width: 5),
+                    Text(
+                      'Cancel',
+                      style: TextStyle(
+                        fontFamily: BbblTheme.fontSans,
+                        fontFamilyFallback: BbblTheme.fontFallback,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: BbblColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
           BbblAnimatedButton(
             onTap: _finishAndSendVoiceRecord,
-            label: 'Send Voice',
+            label: 'Send',
             iconName: 'send',
             isPrimary: true,
             compact: true,
@@ -1340,7 +1581,7 @@ class _ChatPanelState extends State<ChatPanel> {
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _inputCtrl,
       builder: (context, textVal, _) {
-        final canSend = textVal.text.trim().isNotEmpty || _stagedImageDataUri != null;
+        final canSend = textVal.text.trim().isNotEmpty || _stagedImageBytes != null;
         final dir = TextDirectionHelper.detectDirection(textVal.text);
 
         return Container(
@@ -1360,28 +1601,11 @@ class _ChatPanelState extends State<ChatPanel> {
               size: 36,
             ),
             const SizedBox(width: 4),
-            Tooltip(
-              message: 'Attach File (max 650 KB)',
-              child: InkWell(
-                onTap: _pickFile,
-                borderRadius: BorderRadius.circular(8),
-                splashFactory: NoSplash.splashFactory,
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: BbblColors.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: BbblColors.border),
-                  ),
-                  child: const Icon(
-                    Icons.attach_file_rounded,
-                    size: 18,
-                    color: BbblColors.textPrimary,
-                  ),
-                ),
-              ),
+            BbblIconAction(
+              iconName: 'paperclip',
+              tooltip: 'Attach Files (up to 10 MB)',
+              onTap: _pickFile,
+              size: 36,
             ),
             const SizedBox(width: 4),
             Tooltip(
@@ -1410,7 +1634,16 @@ class _ChatPanelState extends State<ChatPanel> {
               bindings: {
                 const SingleActivator(LogicalKeyboardKey.escape): _cancelComposerMode,
               },
-              child: Directionality(
+              child: Actions(
+                actions: <Type, Action<Intent>>{
+                  PasteTextIntent: CallbackAction<PasteTextIntent>(
+                    onInvoke: (_) {
+                      _handlePaste(fallbackToTextField: true);
+                      return null;
+                    },
+                  ),
+                },
+                child: Directionality(
                 textDirection: dir,
                 child: TextField(
                   controller: _inputCtrl,
@@ -1442,6 +1675,7 @@ class _ChatPanelState extends State<ChatPanel> {
                     contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                   ),
                 ),
+              ),
               ),
             ),
           ),
@@ -1575,8 +1809,14 @@ class _DiscordMessageRow extends StatefulWidget {
     required this.grouped,
     required this.avatarData,
     required this.playbackNotifier,
+    required this.downloadsNotifier,
     required this.onToggleVoice,
+    required this.onSeekVoice,
+    required this.onCycleSpeed,
     required this.onDownloadMedia,
+    required this.onOpenMedia,
+    required this.onShowInFolder,
+    required this.onFetchMedia,
     required this.onOpenPhoto,
     required this.onReply,
     required this.onEdit,
@@ -1594,8 +1834,14 @@ class _DiscordMessageRow extends StatefulWidget {
   final bool grouped;
   final String? avatarData;
   final ValueNotifier<VoicePlaybackState> playbackNotifier;
+  final ValueNotifier<Map<String, MediaDownloadState>> downloadsNotifier;
   final VoidCallback onToggleVoice;
+  final ValueChanged<double> onSeekVoice;
+  final VoidCallback onCycleSpeed;
   final VoidCallback onDownloadMedia;
+  final VoidCallback onOpenMedia;
+  final VoidCallback onShowInFolder;
+  final VoidCallback onFetchMedia;
   final VoidCallback onOpenPhoto;
   final VoidCallback onReply;
   final VoidCallback onEdit;
@@ -1780,11 +2026,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                             padding: const EdgeInsets.only(top: 5),
                             child: ValueListenableBuilder<VoicePlaybackState>(
                               valueListenable: widget.playbackNotifier,
-                              builder: (_, pb, __) => _buildVoiceBubble(
-                                msg,
-                                pb.playingMessageId == msg.id,
-                                pb.progress,
-                              ),
+                              builder: (_, pb, __) => _buildVoiceBubble(msg, pb),
                             ),
                           ),
 
@@ -1941,80 +2183,221 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
     );
   }
 
-  Widget _buildVoiceBubble(ChatMessage msg, bool isPlaying, double playbackProgress) {
+  Widget _buildVoiceBubble(ChatMessage msg, VoicePlaybackState pb) {
+    final isThisTrack = pb.playingMessageId == msg.id;
+    final isPlaying = isThisTrack && pb.isPlaying;
     final bars = msg.audioWaveform;
-    final progress = isPlaying ? playbackProgress : 0.0;
+    final progress = isThisTrack ? pb.progress : 0.0;
     final playedBars = (progress * bars.length).floor();
+    final elapsedSec = isThisTrack ? pb.elapsedSeconds : 0;
+    final speedLabel = pb.speed == 1.0
+        ? '1x'
+        : (pb.speed == 1.5 ? '1.5x' : '2x');
 
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 310),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: BbblColors.surfaceElevated,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: isPlaying ? Colors.white : BbblColors.border,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: widget.onToggleVoice,
-            borderRadius: BorderRadius.circular(18),
-            splashFactory: NoSplash.splashFactory,
-            child: Container(
-              width: 34,
-              height: 34,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white,
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                size: 20,
-                color: BbblColors.bg,
-              ),
+    return ValueListenableBuilder<Map<String, MediaDownloadState>>(
+      valueListenable: widget.downloadsNotifier,
+      builder: (_, dlMap, __) {
+        final dl = dlMap[msg.id];
+        final isDownloading = dl?.status == MediaTransferStatus.downloading;
+
+        return Container(
+          constraints: const BoxConstraints(maxWidth: 356),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: BbblColors.surfaceElevated,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isPlaying ? Colors.white : BbblColors.border,
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: SizedBox(
-              height: 24,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: List<Widget>.generate(bars.length, (i) {
-                  final active = isPlaying && i <= playedBars;
-                  return Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 1.2),
-                      child: Container(
-                        height: (bars[i] * 22).clamp(3.0, 22.0),
-                        decoration: BoxDecoration(
-                          color: active ? Colors.white : BbblColors.textMuted,
-                          borderRadius: BorderRadius.circular(2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    onTap: widget.onToggleVoice,
+                    borderRadius: BorderRadius.circular(18),
+                    splashFactory: NoSplash.splashFactory,
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white,
+                      ),
+                      alignment: Alignment.center,
+                      child: isDownloading
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: BbblColors.bg,
+                              ),
+                            )
+                          : BbblIcon(
+                              isPlaying ? 'pause' : 'play',
+                              size: 14,
+                              color: BbblColors.bg,
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (ctx, box) {
+                        void handleSeek(Offset localPos) {
+                          if (box.maxWidth <= 0) return;
+                          final frac = (localPos.dx / box.maxWidth).clamp(0.0, 0.98);
+                          widget.onSeekVoice(frac);
+                        }
+
+                        return MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: (d) => handleSeek(d.localPosition),
+                            onHorizontalDragUpdate: (d) => handleSeek(d.localPosition),
+                            child: SizedBox(
+                              height: 26,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: List<Widget>.generate(bars.length, (i) {
+                                  final active = isThisTrack && i <= playedBars;
+                                  return Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 1.1),
+                                      child: Container(
+                                        height: (bars[i] * 22).clamp(3.0, 22.0),
+                                        decoration: BoxDecoration(
+                                          color: active ? Colors.white : BbblColors.textMuted,
+                                          borderRadius: BorderRadius.circular(2),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Text(
+                    isThisTrack
+                        ? '${_formatDur(elapsedSec)} / ${_formatDur(msg.audioDurationSeconds)}'
+                        : _formatDur(msg.audioDurationSeconds),
+                    style: BbblTheme.monoStyle(
+                      fontSize: 10.5,
+                      color: BbblColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  InkWell(
+                    onTap: widget.onCycleSpeed,
+                    borderRadius: BorderRadius.circular(6),
+                    splashFactory: NoSplash.splashFactory,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: BbblColors.surface,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: pb.speed > 1.0 ? Colors.white : BbblColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        speedLabel,
+                        style: BbblTheme.monoStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
                         ),
                       ),
                     ),
-                  );
-                }),
+                  ),
+                ],
               ),
-            ),
+              if (isDownloading && dl != null) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: dl.progress > 0 ? dl.progress : null,
+                  minHeight: 2,
+                  backgroundColor: BbblColors.surface,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              ],
+            ],
           ),
-          const SizedBox(width: 10),
-          Text(
-            _formatDur(msg.audioDurationSeconds),
-            style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textSecondary),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   Widget _buildImageThumb(ChatMessage msg) {
-    final bytes = ImageCompressor.decodeDataUri(msg.imageData);
-    if (bytes == null) return const SizedBox.shrink();
+    if (!msg.isMediaRef) {
+      final bytes = ImageCompressor.decodeDataUri(msg.imageData);
+      if (bytes == null) return const SizedBox.shrink();
+      return _imageMemoryBox(bytes);
+    }
+
+    return ValueListenableBuilder<Map<String, MediaDownloadState>>(
+      valueListenable: widget.downloadsNotifier,
+      builder: (_, dlMap, __) {
+        final dl = dlMap[msg.id];
+        if (dl?.bytes != null && dl!.bytes!.isNotEmpty) {
+          return _imageMemoryBox(dl.bytes!);
+        }
+        final isLoading = dl?.status == MediaTransferStatus.downloading;
+        return InkWell(
+          onTap: widget.onFetchMedia,
+          borderRadius: BorderRadius.circular(9),
+          splashFactory: NoSplash.splashFactory,
+          child: Container(
+            width: 240,
+            height: 130,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: BbblColors.surfaceElevated,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: BbblColors.border),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const BbblIcon('photo', size: 22, color: BbblColors.textSecondary),
+                const SizedBox(height: 8),
+                Text(
+                  isLoading
+                      ? 'Downloading ${dl!.percent}%'
+                      : 'Click to load photo',
+                  style: BbblTheme.monoStyle(
+                    fontSize: 11,
+                    color: BbblColors.textSecondary,
+                  ),
+                ),
+                if (isLoading && dl != null) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value: dl.progress > 0 ? dl.progress : null,
+                    minHeight: 2.5,
+                    backgroundColor: BbblColors.surface,
+                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _imageMemoryBox(Uint8List bytes) {
     return InkWell(
       onTap: widget.onOpenPhoto,
       borderRadius: BorderRadius.circular(9),
@@ -2023,7 +2406,13 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
         borderRadius: BorderRadius.circular(9),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 320, maxHeight: 240),
-          child: Image.memory(bytes, cacheWidth: 640, filterQuality: FilterQuality.low, fit: BoxFit.cover, gaplessPlayback: true),
+          child: Image.memory(
+            bytes,
+            cacheWidth: 640,
+            filterQuality: FilterQuality.low,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+          ),
         ),
       ),
     );
@@ -2036,95 +2425,300 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
         ? BbblFormatters.formatBytes(msg.fileSizeBytes)
         : 'File';
     final nameDir = TextDirectionHelper.detectDirection(name);
+    final caption = msg.fileCaption;
 
-    return InkWell(
-      onTap: widget.onDownloadMedia,
-      borderRadius: BorderRadius.circular(10),
-      splashFactory: NoSplash.splashFactory,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 340),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-        decoration: BoxDecoration(
-          color: BbblColors.surfaceElevated,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: BbblColors.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: BbblColors.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: BbblColors.border),
-              ),
-              alignment: Alignment.center,
-              child: ext.isNotEmpty && ext.length <= 4
-                  ? Text(
-                      ext,
-                      style: BbblTheme.monoStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(
-                      Icons.insert_drive_file_outlined,
-                      size: 18,
-                      color: Colors.white,
-                    ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return ValueListenableBuilder<Map<String, MediaDownloadState>>(
+      valueListenable: widget.downloadsNotifier,
+      builder: (_, dlMap, __) {
+        final dl = dlMap[msg.id];
+        final isDownloading = dl?.status == MediaTransferStatus.downloading;
+        final isCached = dl?.status == MediaTransferStatus.completed &&
+            dl?.localPath != null;
+
+        final subText = isDownloading && dl != null
+            ? 'Downloading ${dl.percent}% · ${BbblFormatters.formatBytes(dl.transferredBytes)} / ${BbblFormatters.formatBytes(dl.totalBytes)}'
+            : (isCached ? '$sizeLabel · Ready' : sizeLabel);
+
+        return Container(
+          constraints: const BoxConstraints(maxWidth: 370),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          decoration: BoxDecoration(
+            color: BbblColors.surfaceElevated,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: BbblColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Directionality(
-                    textDirection: nameDir,
-                    child: Text(
-                      name,
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: BbblColors.surface,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: BbblColors.border),
+                    ),
+                    alignment: Alignment.center,
+                    child: ext.isNotEmpty && ext.length <= 4
+                        ? Text(
+                            ext,
+                            style: BbblTheme.monoStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const BbblIcon('file', size: 17, color: Colors.white),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Directionality(
+                          textDirection: nameDir,
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextDirectionHelper.adaptiveStyle(
+                              name,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: BbblColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: BbblTheme.monoStyle(
+                            fontSize: 10.5,
+                            color: BbblColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _fileMiniAction(
+                    tooltip: 'Open',
+                    iconName: 'file',
+                    onTap: widget.onOpenMedia,
+                  ),
+                  const SizedBox(width: 4),
+                  _fileMiniAction(
+                    tooltip: 'Save As',
+                    iconName: 'download',
+                    onTap: widget.onDownloadMedia,
+                  ),
+                  const SizedBox(width: 4),
+                  _fileMiniAction(
+                    tooltip: 'Show in Folder',
+                    iconName: 'folder',
+                    onTap: widget.onShowInFolder,
+                  ),
+                ],
+              ),
+              if (isDownloading && dl != null) ...[
+                const SizedBox(height: 7),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: LinearProgressIndicator(
+                    value: dl.progress > 0 ? dl.progress : null,
+                    minHeight: 2.5,
+                    backgroundColor: BbblColors.surface,
+                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                ),
+              ],
+              if (caption.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  caption,
+                  style: TextDirectionHelper.adaptiveStyle(
+                    caption,
+                    fontSize: 12.5,
+                    color: BbblColors.textPrimary,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _fileMiniAction({
+    required String tooltip,
+    required String iconName,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        splashFactory: NoSplash.splashFactory,
+        child: Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            color: BbblColors.surface,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: BbblColors.border),
+          ),
+          alignment: Alignment.center,
+          child: BbblIcon(iconName, size: 13.5, color: Colors.white),
+        ),
+      ),
+    );
+  }
+}
+
+/// Optimistic outgoing upload bubble showing live transfer progress, size, Cancel, and Retry.
+class _PendingUploadCard extends StatelessWidget {
+  const _PendingUploadCard({
+    required this.upload,
+    required this.onCancel,
+    required this.onRetry,
+  });
+
+  final PendingMediaUpload upload;
+  final VoidCallback onCancel;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFailed = upload.status == MediaTransferStatus.failed;
+    final label = switch (upload.kind) {
+      MediaTransferKind.voice =>
+        'Voice message (${ChatMessage.formatDurationClock(upload.durationSeconds)})',
+      MediaTransferKind.image => upload.fileName,
+      MediaTransferKind.file => upload.fileName,
+    };
+    final statusLine = isFailed
+        ? (upload.errorMessage ?? 'Upload failed')
+        : 'Uploading ${upload.percent}% · ${BbblFormatters.formatBytes(upload.transferredBytes)} / ${BbblFormatters.formatBytes(upload.totalBytes)}';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: BbblColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isFailed ? BbblColors.danger : BbblColors.border,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              if (upload.previewBytes != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Image.memory(
+                    upload.previewBytes!,
+                    width: 34,
+                    height: 34,
+                    cacheWidth: 68,
+                    fit: BoxFit.cover,
+                  ),
+                )
+              else
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: BbblColors.surface,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: BbblColors.border),
+                  ),
+                  alignment: Alignment.center,
+                  child: BbblIcon(
+                    upload.kind == MediaTransferKind.voice ? 'mic' : 'file',
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextDirectionHelper.adaptiveStyle(
-                        name,
-                        fontSize: 13,
+                      style: const TextStyle(
+                        fontFamily: BbblTheme.fontSans,
+                        fontFamilyFallback: BbblTheme.fontFallback,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w600,
                         color: BbblColors.textPrimary,
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '$sizeLabel · Click to save',
-                    style: BbblTheme.monoStyle(
-                      fontSize: 10.5,
-                      color: BbblColors.textMuted,
+                    const SizedBox(height: 2),
+                    Text(
+                      statusLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: BbblTheme.monoStyle(
+                        fontSize: 10.5,
+                        color: isFailed
+                            ? BbblColors.danger
+                            : BbblColors.textSecondary,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isFailed)
+                TextButton(
+                  onPressed: onRetry,
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
                   ),
-                ],
+                  child: const Text(
+                    'Retry',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              IconButton(
+                tooltip: isFailed ? 'Dismiss' : 'Cancel Upload',
+                onPressed: onCancel,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                padding: EdgeInsets.zero,
+                icon: const BbblIcon('close', size: 13.5, color: BbblColors.textSecondary),
               ),
-            ),
-            const SizedBox(width: 10),
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                color: BbblColors.surface,
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(color: BbblColors.border),
-              ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.download_rounded,
-                size: 16,
-                color: Colors.white,
+            ],
+          ),
+          if (!isFailed) ...[
+            const SizedBox(height: 7),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: upload.progress > 0 ? upload.progress : null,
+                minHeight: 2.5,
+                backgroundColor: BbblColors.surface,
+                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
               ),
             ),
           ],
-        ),
+        ],
       ),
     );
   }

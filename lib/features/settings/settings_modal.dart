@@ -45,6 +45,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   late bool _autoIdleEnabled;
   late bool _notificationsEnabled;
   late bool _soundEffectsEnabled;
+  late String _closeActionPreference;
 
   bool _deploying = false;
   bool _rememberCfToken = false;
@@ -111,6 +112,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     _autoIdleEnabled = s.autoIdleEnabled;
     _notificationsEnabled = s.notificationsEnabled;
     _soundEffectsEnabled = s.soundEffectsEnabled;
+    _closeActionPreference = s.closeActionPreference;
 
     widget.controller.audioStt.refreshMicrophones().then((_) {
       if (mounted) setState(() {});
@@ -193,6 +195,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       notificationsEnabled: _notificationsEnabled,
       savedCloudflareToken: _rememberCfToken ? _cfTokenCtrl.text.trim() : '',
       soundEffectsEnabled: _soundEffectsEnabled,
+      closeActionPreference: _closeActionPreference,
     );
     await widget.controller.updateSettings(next, reconnect: true);
     if (mounted) Navigator.of(context).pop();
@@ -550,6 +553,87 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
           subtitle: 'Play subtle Windows chime on nudges and incoming messages',
           value: _soundEffectsEnabled,
           onChanged: (v) => setState(() => _soundEffectsEnabled = v),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: BbblColors.surfaceElevated,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: BbblColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Close Button Action',
+                style: TextStyle(
+                  fontFamily: BbblTheme.fontSans,
+                  fontFamilyFallback: BbblTheme.fontFallback,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: BbblColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              const Text(
+                'Choose what happens when you click the window close button',
+                style: TextStyle(
+                  fontFamily: BbblTheme.fontSans,
+                  fontFamilyFallback: BbblTheme.fontFallback,
+                  fontSize: 11.5,
+                  color: BbblColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 9),
+              Row(
+                children: [
+                  for (final opt in const [
+                    ('ask', 'Ask Every Time'),
+                    ('tray', 'Minimize to Tray'),
+                    ('quit', 'Quit BBBL'),
+                  ])
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(right: opt.$1 == 'quit' ? 0 : 6),
+                        child: InkWell(
+                          onTap: () => setState(() => _closeActionPreference = opt.$1),
+                          borderRadius: BorderRadius.circular(8),
+                          splashFactory: NoSplash.splashFactory,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 7),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _closeActionPreference == opt.$1
+                                  ? Colors.white
+                                  : BbblColors.surface,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: _closeActionPreference == opt.$1
+                                    ? Colors.white
+                                    : BbblColors.border,
+                              ),
+                            ),
+                            child: Text(
+                              opt.$2,
+                              style: TextStyle(
+                                fontFamily: BbblTheme.fontSans,
+                                fontFamilyFallback: BbblTheme.fontFallback,
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w600,
+                                color: _closeActionPreference == opt.$1
+                                    ? BbblColors.bg
+                                    : BbblColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );

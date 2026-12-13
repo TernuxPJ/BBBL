@@ -17,9 +17,10 @@ class StorageService {
   static const String _kAutoGame = 'bbbl_auto_game_detect';
   static const String _kAutoIdle = 'bbbl_auto_idle_enabled';
   static const String _kAutoIdleMins = 'bbbl_auto_idle_minutes';
-  static const String _kNotifications = 'bbbl_notifications_enabled_v2';
+  static const String _kNotifications = 'bbbl_notifications_enabled_v3';
   static const String _kSavedCfToken = 'bbbl_cf_api_token_v1';
   static const String _kSoundEffects = 'bbbl_sound_effects_enabled';
+  static const String _kCloseActionPref = 'bbbl_close_action_pref_v1';
   static const String _kProxySettings = 'bbbl_proxy_settings_v1';
   static const String _kHiddenMessageIds = 'bbbl_hidden_message_ids_v1';
   static const String _kPendingDeleteIds = 'bbbl_pending_delete_ids_v1';
@@ -31,6 +32,10 @@ class StorageService {
       userId = const Uuid().v4();
       await prefs.setString(_kUserId, userId);
     }
+
+    final closePref = prefs.getString(_kCloseActionPref) ?? 'ask';
+    final normalizedClosePref =
+        (closePref == 'tray' || closePref == 'quit') ? closePref : 'ask';
 
     return AppSettings(
       userId: userId,
@@ -47,9 +52,11 @@ class StorageService {
       autoGameDetect: prefs.getBool(_kAutoGame) ?? true,
       autoIdleEnabled: prefs.getBool(_kAutoIdle) ?? true,
       autoIdleMinutes: prefs.getInt(_kAutoIdleMins) ?? 10,
-      notificationsEnabled: prefs.getBool(_kNotifications) ?? false,
+      notificationsEnabled: prefs.getBool(_kNotifications) ?? true,
       soundEffectsEnabled: prefs.getBool(_kSoundEffects) ?? true,
-      proxySettings: ProxySettings.fromJsonString(prefs.getString(_kProxySettings)),
+      closeActionPreference: normalizedClosePref,
+      proxySettings:
+          ProxySettings.fromJsonString(prefs.getString(_kProxySettings)),
     );
   }
 
@@ -66,7 +73,10 @@ class StorageService {
     }
     await prefs.setString(_kWorkerName, settings.cloudflareWorkerName.trim());
     if (settings.savedCloudflareToken.trim().isNotEmpty) {
-      await prefs.setString(_kSavedCfToken, settings.savedCloudflareToken.trim());
+      await prefs.setString(
+        _kSavedCfToken,
+        settings.savedCloudflareToken.trim(),
+      );
     } else {
       await prefs.remove(_kSavedCfToken);
     }
@@ -77,29 +87,38 @@ class StorageService {
     await prefs.setInt(_kAutoIdleMins, settings.autoIdleMinutes);
     await prefs.setBool(_kNotifications, settings.notificationsEnabled);
     await prefs.setBool(_kSoundEffects, settings.soundEffectsEnabled);
-    await prefs.setString(_kProxySettings, settings.proxySettings.toJsonString());
+    await prefs.setString(_kCloseActionPref, settings.closeActionPreference);
+    await prefs.setString(
+      _kProxySettings,
+      settings.proxySettings.toJsonString(),
+    );
   }
 
   Future<Set<String>> loadHiddenMessageIds() async {
     final prefs = await SharedPreferences.getInstance();
-    return (prefs.getStringList(_kHiddenMessageIds) ?? const <String>[]).toSet();
+    return (prefs.getStringList(_kHiddenMessageIds) ?? const <String>[])
+        .toSet();
   }
 
   Future<void> saveHiddenMessageIds(Set<String> ids) async {
     final prefs = await SharedPreferences.getInstance();
-    // Keep most recent 2000 hidden IDs to prevent unbounded growth
-    final list = ids.length > 2000 ? ids.toList().sublist(ids.length - 2000) : ids.toList();
+    final list = ids.length > 2000
+        ? ids.toList().sublist(ids.length - 2000)
+        : ids.toList();
     await prefs.setStringList(_kHiddenMessageIds, list);
   }
 
   Future<Set<String>> loadPendingDeleteIds() async {
     final prefs = await SharedPreferences.getInstance();
-    return (prefs.getStringList(_kPendingDeleteIds) ?? const <String>[]).toSet();
+    return (prefs.getStringList(_kPendingDeleteIds) ?? const <String>[])
+        .toSet();
   }
 
   Future<void> savePendingDeleteIds(Set<String> ids) async {
     final prefs = await SharedPreferences.getInstance();
-    final list = ids.length > 500 ? ids.toList().sublist(ids.length - 500) : ids.toList();
+    final list = ids.length > 500
+        ? ids.toList().sublist(ids.length - 500)
+        : ids.toList();
     await prefs.setStringList(_kPendingDeleteIds, list);
   }
 }

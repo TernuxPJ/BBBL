@@ -1,9 +1,145 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import '../constants/protocol_constants.dart';
+
+/// Media category for optimistic uploads and live transfer indicators.
+enum MediaTransferKind { voice, image, file }
+
+/// Lifecycle state for an outgoing upload or incoming media download.
+enum MediaTransferStatus { uploading, downloading, completed, failed, cancelled }
+
+/// Optimistic outgoing media message shown in the chat timeline while uploading.
+class PendingMediaUpload {
+  const PendingMediaUpload({
+    required this.clientId,
+    required this.kind,
+    required this.senderId,
+    required this.senderName,
+    required this.timestamp,
+    required this.fileName,
+    required this.mimeType,
+    required this.totalBytes,
+    required this.transferredBytes,
+    required this.status,
+    required this.body,
+    required this.rawBytes,
+    this.previewBytes,
+    this.caption = '',
+    this.durationSeconds = 0,
+    this.waveform = const <double>[],
+    this.replyToId,
+    this.replyToSender,
+    this.replyToBody,
+    this.errorMessage,
+  });
+
+  final String clientId;
+  final MediaTransferKind kind;
+  final String senderId;
+  final String senderName;
+  final DateTime timestamp;
+  final String fileName;
+  final String mimeType;
+  final int totalBytes;
+  final int transferredBytes;
+  final MediaTransferStatus status;
+  final String body;
+  final Uint8List rawBytes;
+  final Uint8List? previewBytes;
+  final String caption;
+  final int durationSeconds;
+  final List<double> waveform;
+  final String? replyToId;
+  final String? replyToSender;
+  final String? replyToBody;
+  final String? errorMessage;
+
+  double get progress =>
+      totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
+
+  int get percent => (progress * 100).round().clamp(0, 100);
+
+  PendingMediaUpload copyWith({
+    int? transferredBytes,
+    int? totalBytes,
+    MediaTransferStatus? status,
+    String? errorMessage,
+    bool clearError = false,
+  }) {
+    return PendingMediaUpload(
+      clientId: clientId,
+      kind: kind,
+      senderId: senderId,
+      senderName: senderName,
+      timestamp: timestamp,
+      fileName: fileName,
+      mimeType: mimeType,
+      totalBytes: totalBytes ?? this.totalBytes,
+      transferredBytes: transferredBytes ?? this.transferredBytes,
+      status: status ?? this.status,
+      body: body,
+      rawBytes: rawBytes,
+      previewBytes: previewBytes,
+      caption: caption,
+      durationSeconds: durationSeconds,
+      waveform: waveform,
+      replyToId: replyToId,
+      replyToSender: replyToSender,
+      replyToBody: replyToBody,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    );
+  }
+}
+
+/// Live download progress and local cached path for an incoming media item.
+class MediaDownloadState {
+  const MediaDownloadState({
+    required this.messageId,
+    required this.status,
+    required this.transferredBytes,
+    required this.totalBytes,
+    this.localPath,
+    this.bytes,
+    this.errorMessage,
+  });
+
+  final String messageId;
+  final MediaTransferStatus status;
+  final int transferredBytes;
+  final int totalBytes;
+  final String? localPath;
+  final Uint8List? bytes;
+  final String? errorMessage;
+
+  double get progress =>
+      totalBytes <= 0 ? 0.0 : (transferredBytes / totalBytes).clamp(0.0, 1.0);
+
+  int get percent => (progress * 100).round().clamp(0, 100);
+
+  MediaDownloadState copyWith({
+    MediaTransferStatus? status,
+    int? transferredBytes,
+    int? totalBytes,
+    String? localPath,
+    Uint8List? bytes,
+    String? errorMessage,
+  }) {
+    return MediaDownloadState(
+      messageId: messageId,
+      status: status ?? this.status,
+      transferredBytes: transferredBytes ?? this.transferredBytes,
+      totalBytes: totalBytes ?? this.totalBytes,
+      localPath: localPath ?? this.localPath,
+      bytes: bytes ?? this.bytes,
+      errorMessage: errorMessage ?? this.errorMessage,
+    );
+  }
+}
 
 /// Immutable real-time chat message model synced via BbblRoom SQLite DO.
-/// Supports text, compressed photos (`data:image/...`), voice notes
-/// (`data:audio/wav;base64,...`), file attachments (`__bbbl_file__:...`),
-/// edits, replies, reactions, and pinning.
+/// Supports text, compressed photos (`data:image/...` or `__bbbl_media__:<id>`),
+/// voice notes (`data:audio/wav;base64,...` or `__bbbl_media__:<id>`),
+/// file attachments (`__bbbl_file__:...`), edits, replies, reactions, and pinning.
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -42,11 +178,23 @@ class ChatMessage {
 
   bool get hasReply => replyToId != null && replyToId!.isNotEmpty;
 
+  bool get isMediaRef =>
+      imageData != null && imageData!.startsWith(BbblConstants.mediaRefPrefix);
+
+  String? get mediaId => isMediaRef
+      ? imageData!.substring(BbblConstants.mediaRefPrefix.length).trim()
+      : null;
+
   bool get hasAudio =>
-      imageData != null && imageData!.startsWith('data:audio/');
+      (imageData != null && imageData!.startsWith('data:audio/')) ||
+      (body.startsWith(voiceMetaPrefix) &&
+          imageData != null &&
+          imageData!.isNotEmpty);
 
   bool get hasFile =>
-      body.startsWith(fileMetaPrefix) && imageData != null && imageData!.isNotEmpty;
+      body.startsWith(fileMetaPrefix) &&
+      imageData != null &&
+      imageData!.isNotEmpty;
 
   bool get hasImage =>
       imageData != null && imageData!.isNotEmpty && !hasAudio && !hasFile;
@@ -82,6 +230,8 @@ class ChatMessage {
     return m.isNotEmpty ? m : 'application/octet-stream';
   }
 
+  String get fileCaption => (_fileMeta['caption'] ?? '').toString().trim();
+
   String get fileExtension {
     final name = fileName;
     final dot = name.lastIndexOf('.');
@@ -94,16 +244,30 @@ class ChatMessage {
     required String name,
     required int sizeBytes,
     String mime = 'application/octet-stream',
+    String caption = '',
   }) {
-    return '$fileMetaPrefix${jsonEncode(<String, dynamic>{
+    final map = <String, dynamic>{
       'name': name,
       'size': sizeBytes,
       'mime': mime,
-    })}';
+    };
+    if (caption.trim().isNotEmpty) {
+      map['caption'] = caption.trim();
+    }
+    return '$fileMetaPrefix${jsonEncode(map)}';
+  }
+
+  static String formatDurationClock(int seconds) {
+    final clamped = seconds.clamp(0, 3599);
+    final mins = clamped ~/ 60;
+    final secs = (clamped % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
   }
 
   String get previewText {
-    if (hasAudio) return 'Voice message (${audioDurationSeconds}s)';
+    if (hasAudio) {
+      return 'Voice message (${formatDurationClock(audioDurationSeconds)})';
+    }
     if (hasFile) return 'File: $fileName';
     if (hasText) return body;
     if (hasImage) return 'Photo';
@@ -157,7 +321,10 @@ class ChatMessage {
     if (rawReactions is Map) {
       rawReactions.forEach((k, v) {
         if (v is List) {
-          final users = v.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+          final users = v
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList();
           if (users.isNotEmpty) {
             parsedReactions[k.toString()] = users;
           }
@@ -170,21 +337,27 @@ class ChatMessage {
       senderId: (json['sender_id'] ?? '').toString(),
       senderName: (json['sender_name'] ?? 'Friend').toString(),
       body: (json['body'] ?? '').toString(),
-      imageData: json['image_data'] is String && (json['image_data'] as String).isNotEmpty
+      imageData: json['image_data'] is String &&
+              (json['image_data'] as String).isNotEmpty
           ? json['image_data'] as String
           : null,
-      timestamp: DateTime.tryParse((json['timestamp'] ?? '').toString()) ?? DateTime.now().toUtc(),
+      timestamp: DateTime.tryParse((json['timestamp'] ?? '').toString()) ??
+          DateTime.now().toUtc(),
       readBy: readByList,
-      editedAt: json['edited_at'] is String && (json['edited_at'] as String).isNotEmpty
+      editedAt: json['edited_at'] is String &&
+              (json['edited_at'] as String).isNotEmpty
           ? DateTime.tryParse(json['edited_at'] as String)
           : null,
-      replyToId: json['reply_to_id'] is String && (json['reply_to_id'] as String).isNotEmpty
+      replyToId: json['reply_to_id'] is String &&
+              (json['reply_to_id'] as String).isNotEmpty
           ? json['reply_to_id'] as String
           : null,
-      replyToSender: json['reply_to_sender'] is String && (json['reply_to_sender'] as String).isNotEmpty
+      replyToSender: json['reply_to_sender'] is String &&
+              (json['reply_to_sender'] as String).isNotEmpty
           ? json['reply_to_sender'] as String
           : null,
-      replyToBody: json['reply_to_body'] is String && (json['reply_to_body'] as String).isNotEmpty
+      replyToBody: json['reply_to_body'] is String &&
+              (json['reply_to_body'] as String).isNotEmpty
           ? json['reply_to_body'] as String
           : null,
       reactions: parsedReactions,
@@ -194,6 +367,7 @@ class ChatMessage {
 
   ChatMessage copyWith({
     String? body,
+    String? imageData,
     List<String>? readBy,
     DateTime? editedAt,
     Map<String, List<String>>? reactions,
@@ -204,7 +378,7 @@ class ChatMessage {
       senderId: senderId,
       senderName: senderName,
       body: body ?? this.body,
-      imageData: imageData,
+      imageData: imageData ?? this.imageData,
       timestamp: timestamp,
       readBy: readBy ?? this.readBy,
       editedAt: editedAt ?? this.editedAt,
