@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -877,6 +876,7 @@ class _ChatPanelState extends State<ChatPanel> {
       bytes = ImageCompressor.decodeDataUri(msg.imageData);
     }
     if (bytes == null || !mounted) return;
+    final photoBytes = bytes;
     showBbblAnimatedDialog<void>(
       context: context,
       barrierLabel: 'Photo Viewer',
@@ -890,7 +890,7 @@ class _ChatPanelState extends State<ChatPanel> {
               maxScale: 4.0,
               child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Image.memory(bytes, fit: BoxFit.contain),
+                child: Image.memory(photoBytes, fit: BoxFit.contain),
               ),
             ),
             Positioned(
