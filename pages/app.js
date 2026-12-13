@@ -10,13 +10,14 @@
       nav_features: 'Features',
       nav_setup: 'Quick Setup',
       nav_faq: 'FAQ',
+      nav_releases: 'Releases',
       nav_download: 'Download',
       hero_badge: 'Windows 10 / 11 (x64) · Strict 2-Person Private Rooms',
       hero_title: 'A private space built strictly for two.',
-      hero_sub: 'Fast monochrome desktop chat with voice messages, live game presence, Telegram-style proxy support, and a 1-click private relay you own completely.',
+      hero_sub: 'Fast monochrome desktop chat with voice messages, Apple emojis, live game presence, Telegram-style proxy support, and a 1-click private relay you own completely.',
       hero_dl: 'Download for Windows',
-      hero_github: 'View Source',
-      hero_free: '100% Free & Open Source',
+      hero_releases: 'All Releases',
+      hero_free: '100% Free · Live from GitHub Releases',
       hero_changelog: 'Release Notes',
       tab_chat: 'Chat',
       tab_proxy: 'Proxy',
@@ -24,7 +25,7 @@
       demo_partner: 'Partner',
       demo_partner_sub: 'In Game · Live',
       demo_route: 'Route',
-      demo_placeholder: 'Try typing a message in English or فارسی...',
+      demo_placeholder: 'Type a message in English or فارسی (click any bubble to react)...',
       demo_send: 'Send',
       st_online: 'Online',
       st_gaming: 'Gaming',
@@ -41,8 +42,8 @@
       f2_d: 'Record and send crisp voice notes straight from the chat bar with inline playback, duration tracking, and instant microphone selection.',
       f3_t: 'SOCKS5, HTTP & MTProto Proxy',
       f3_d: 'Telegram-inspired proxy settings with custom server lists, live ping checks, system proxy mode, and auto-switch when direct connections are blocked.',
-      f4_t: 'Full Messenger Controls',
-      f4_d: 'Reply, edit messages, 1-way & 2-way delete, pin important messages, emoji reactions, photo lightbox, search, and chat export.',
+      f4_t: 'Apple Emojis & Full Controls',
+      f4_d: 'Complete offline Apple emoji set in messages & reactions, plus reply, edit, 1-way & 2-way delete, pin, photo lightbox, search, and chat export.',
       f5_t: 'Live Game Detection',
       f5_d: 'Automatically detects 70+ PC games in the background with zero console flashes, shows what you are playing, and restores your status when you exit.',
       f6_t: '1-Click Private Relay',
@@ -61,6 +62,9 @@
       cta_title: 'Ready for your own private desktop space?',
       cta_desc: 'Download BBBL for Windows 10/11 and start chatting in a fast, monochrome room built exclusively for two.',
       footer_releases: 'Releases',
+      toast_lang: 'Switched to English',
+      toast_route: 'Active route:',
+      toast_status: 'Status updated:',
       status_labels: {
         online: 'Online · At Desk',
         gaming: 'Playing · Valorant',
@@ -70,15 +74,15 @@
       faqs: [
         {
           q: 'Is BBBL really free and self-hosted?',
-          a: 'Yes. BBBL is open-source (MIT) and runs on your own Cloudflare Free Tier account, which includes 5 GB of private room storage and automatic WebSocket Hibernation at $0/month.',
+          a: 'Yes. BBBL is 100% free to download and runs on your own Cloudflare Free Tier account, which includes 5 GB of private room storage and automatic WebSocket Hibernation at $0/month.',
         },
         {
           q: 'What if direct WebSocket connections are restricted on my network?',
           a: 'Open Proxy Settings inside BBBL to add SOCKS5, HTTP, or MTProto proxies, run live latency checks, or enable auto-switch failover so your chat stays connected.',
         },
         {
-          q: 'Does BBBL support Persian (Farsi) and RTL messages?',
-          a: 'Yes. Inter, Vazirmatn, and JetBrainsMono fonts are bundled offline inside the app with automatic per-message RTL/LTR direction detection.',
+          q: 'Does BBBL support Persian (Farsi) and Apple Emojis?',
+          a: 'Yes. Inter, Vazirmatn, JetBrainsMono fonts and the full Apple emoji set are bundled offline inside BBBL with automatic per-message RTL/LTR direction detection.',
         },
         {
           q: 'Can I delete messages for both sides or minimize to the system tray?',
@@ -90,13 +94,14 @@
       nav_features: 'امکانات',
       nav_setup: 'راه‌اندازی سریع',
       nav_faq: 'سوالات متداول',
+      nav_releases: 'نسخه‌ها',
       nav_download: 'دانلود',
       hero_badge: 'ویندوز ۱۰ و ۱۱ (۶۴ بیتی) · اتاق اختصاصی دقیقاً برای دو نفر',
       hero_title: 'یک فضای کاملاً خصوصی، فقط برای دو نفر.',
-      hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، نمایش زنده بازی‌ها، پروکسی تلگرامی (SOCKS5 / HTTP / MTProto) و راه‌اندازی سرور شخصی با یک کلیک.',
+      hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، اموجی‌های اپل، نمایش زنده بازی‌ها، پروکسی تلگرامی (SOCKS5 / HTTP / MTProto) و راه‌اندازی سرور شخصی با یک کلیک.',
       hero_dl: 'دانلود نسخه ویندوز',
-      hero_github: 'سورس‌کد در گیت‌هاب',
-      hero_free: '۱۰۰٪ رایگان و متن‌باز',
+      hero_releases: 'همه نسخه‌ها',
+      hero_free: '۱۰۰٪ رایگان · دانلود مستقیم از ریلیز گیت‌هاب',
       hero_changelog: 'تغییرات نسخه',
       tab_chat: 'چت زنده',
       tab_proxy: 'پروکسی',
@@ -104,7 +109,7 @@
       demo_partner: 'مخاطب',
       demo_partner_sub: 'در حال بازی · آنلاین',
       demo_route: 'مسیر اتصال',
-      demo_placeholder: 'یک پیام آزمایشی به فارسی یا انگلیسی بنویسید...',
+      demo_placeholder: 'پیامی به فارسی یا انگلیسی بنویسید (روی هر پیام کلیک کنید تا ری‌اکشن بزنید)...',
       demo_send: 'ارسال',
       st_online: 'آنلاین',
       st_gaming: 'در حال بازی',
@@ -121,8 +126,8 @@
       f2_d: 'ضبط و ارسال سریع پیام صوتی مستقیم از نوار چت با پخش داخلی، نمایش زمان و انتخاب میکروفون ویندوز.',
       f3_t: 'پروکسی SOCKS5، HTTP و MTProto',
       f3_d: 'تنظیمات پروکسی به سبک تلگرام با لیست پروکسی دلخواه، تست پینگ زنده، پروکسی سیستم و سوییچ خودکار در صورت محدودیت شبکه.',
-      f4_t: 'امکانات کامل پیام‌رسان',
-      f4_d: 'ریپلای، ویرایش پیام، حذف یک‌طرفه و دوطرفه، پین کردن، ری‌اکشن ایموجی، زوم عکس، جستجو و دانلود پیام‌ها.',
+      f4_t: 'اموجی‌های اپل و امکانات کامل',
+      f4_d: 'پکیج کامل اموجی‌های اپل در متن و ری‌اکشن‌ها به همراه ریپلای، ویرایش، حذف یک‌طرفه و دوطرفه، پین، زوم عکس، جستجو و دانلود پیام‌ها.',
       f5_t: 'تشخیص خودکار بازی‌ها',
       f5_d: 'تشخیص بیش از ۷۰ بازی کامپیوتری در پس‌زمینه بدون باز شدن پنجره اضافه و بازگشت خودکار وضعیت پس از خروج از بازی.',
       f6_t: 'راه‌اندازی و آپدیت با ۱ کلیک',
@@ -141,6 +146,9 @@
       cta_title: 'آماده ساخت فضای خصوصی خودت هستی؟',
       cta_desc: 'نسخه ویندوز BBBL را دانلود کن و در یک محیط سریع و مونوکروم فقط برای دو نفر چت کن.',
       footer_releases: 'ریلیزها',
+      toast_lang: 'زبان به فارسی تغییر کرد',
+      toast_route: 'مسیر فعال:',
+      toast_status: 'وضعیت جدید:',
       status_labels: {
         online: 'آنلاین · پشت سیستم',
         gaming: 'در حال بازی · Valorant',
@@ -150,15 +158,15 @@
       faqs: [
         {
           q: 'آیا BBBL کاملاً رایگان است؟',
-          a: 'بله، سورس برنامه متن‌باز (MIT) است و روی پلن رایگان Cloudflare با ۵ گیگابایت فضای ذخیره‌سازی خصوصی بدون هیچ هزینه‌ای اجرا می‌شود.',
+          a: 'بله، دانلود و استفاده از BBBL کاملاً رایگان است و روی پلن رایگان Cloudflare با ۵ گیگابایت فضای ذخیره‌سازی خصوصی بدون هیچ هزینه‌ای اجرا می‌شود.',
         },
         {
           q: 'اگر اتصال مستقیم روی اینترنت محدود یا فیلتر باشد چه کار کنم؟',
           a: 'در بخش Proxy Settings می‌توانید پروکسی‌های SOCKS5، HTTP یا MTProto اضافه کنید، پینگ زنده بگیرید و سوییچ خودکار را فعال کنید.',
         },
         {
-          q: 'آیا فارسی و راست‌به‌چپ (RTL) را کامل پشتیبانی می‌کند؟',
-          a: 'بله، فونت‌های Vazirmatn، Inter و JetBrainsMono به‌صورت آفلاین داخل برنامه قرار دارند و جهت هر پیام به‌صورت خودکار تشخیص داده می‌شود.',
+          q: 'آیا فارسی و اموجی‌های اپل را کامل پشتیبانی می‌کند؟',
+          a: 'بله، فونت‌های Vazirmatn، Inter، JetBrainsMono و پکیج کامل اموجی‌های اپل به‌صورت آفلاین داخل برنامه قرار دارند و جهت هر پیام به‌صورت خودکار تشخیص داده می‌شود.',
         },
         {
           q: 'امکان حذف دوطرفه پیام و ماندن در System Tray وجود دارد؟',
@@ -168,23 +176,23 @@
     },
   };
 
-  // Reactive UI state
   const state = {
     lang: localStorage.getItem('bbbl_lang') || 'en',
     tab: 'chat',
     status: 'online',
     activeProxyId: 'socks5',
     playingVoiceId: null,
+    partnerTyping: false,
     release: {
       tag: FALLBACK_VERSION,
       url: RELEASES_URL,
       assetName: 'Setup-x64.exe',
-      body: '• Pure Monochrome Black & White desktop UI\n• Voice messages (record & inline playback)\n• Telegram-style SOCKS5 / HTTP / MTProto proxy support\n• Reply, edit, 1-way & 2-way delete, pin, reactions & export\n• 1-Click Cloudflare Relay Deploy & Redeploy\n• Fully fixed offline Inter, Vazirmatn & JetBrainsMono fonts',
+      body: '• Pure Monochrome Black & White desktop UI\n• Full Apple Emojis in chat, reactions & picker\n• Voice messages (record & inline playback)\n• Telegram-style SOCKS5 / HTTP / MTProto proxy support\n• Smooth bottom-anchored chat scrolling\n• 1-Click Cloudflare Relay Deploy & Redeploy',
     },
     messages: [
-      { id: 'm1', sender: 'peer', type: 'text', text: 'سلام! اومدی بازی کنیم؟', time: '22:14' },
-      { id: 'm2', sender: 'peer', type: 'voice', duration: '0:09', time: '22:14' },
-      { id: 'm3', sender: 'me', type: 'text', text: 'Yes! Give me 2 mins, switching to SOCKS5 route now.', time: '22:15' },
+      { id: 'm1', sender: 'peer', type: 'text', text: 'سلام! اومدی بازی کنیم؟ 🎮', time: '22:14', reactions: ['🔥'] },
+      { id: 'm2', sender: 'peer', type: 'voice', duration: '0:09', time: '22:14', reactions: [] },
+      { id: 'm3', sender: 'me', type: 'text', text: 'Yes! Give me 2 mins, switching to SOCKS5 route now.', time: '22:15', reactions: ['❤️'] },
     ],
     proxies: [
       { id: 'socks5', type: 'SOCKS5', addr: '127.0.0.1:10808', ping: '48ms' },
@@ -196,12 +204,30 @@
 
   const rtlRegex = /[\u0600-\u06FF]/;
   const $ = (id) => document.getElementById(id);
+  let toastTimer = null;
+
+  function showToast(msg) {
+    const el = $('toast-pill');
+    const txt = $('toast-text');
+    if (!el || !txt) return;
+    txt.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
 
   function applyTranslations() {
     const dict = i18n[state.lang];
     document.documentElement.lang = state.lang;
     document.documentElement.dir = state.lang === 'fa' ? 'rtl' : 'ltr';
-    $('lang-label').textContent = state.lang === 'fa' ? 'English' : 'فارسی';
+
+    const seg = $('lang-segmented');
+    if (seg) {
+      seg.dataset.lang = state.lang;
+      seg.querySelectorAll('.lang-opt').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.setLang === state.lang);
+      });
+    }
 
     document.querySelectorAll('[data-i18n]').forEach((el) => {
       const key = el.getAttribute('data-i18n');
@@ -216,10 +242,32 @@
     renderFaq();
   }
 
+  function switchLanguage(nextLang) {
+    if (nextLang === state.lang) return;
+    state.lang = nextLang;
+    localStorage.setItem('bbbl_lang', nextLang);
+
+    // Smooth View Transition API (Chrome/Edge) with silky CSS blur-fade fallback
+    if (typeof document.startViewTransition === 'function' &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(() => {
+        applyTranslations();
+      });
+    } else {
+      document.body.classList.add('lang-fading');
+      setTimeout(() => {
+        applyTranslations();
+        requestAnimationFrame(() => document.body.classList.remove('lang-fading'));
+      }, 170);
+    }
+    showToast(i18n[nextLang].toast_lang);
+  }
+
   function renderChat() {
     const feed = $('chat-feed');
     feed.innerHTML = '';
     const heights = [8, 14, 20, 12, 18, 22, 10, 16, 20, 13, 17, 9, 15, 19, 11, 14];
+    const quickCycle = ['❤️', '👍', '🔥', '😂'];
 
     state.messages.forEach((m) => {
       const row = document.createElement('div');
@@ -227,6 +275,7 @@
 
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
+      bubble.title = state.lang === 'fa' ? 'برای ری‌اکشن کلیک کنید' : 'Click to react';
 
       if (m.type === 'voice') {
         const playing = state.playingVoiceId === m.id;
@@ -240,7 +289,8 @@
         btn.innerHTML = playing
           ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
           : '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           state.playingVoiceId = state.playingVoiceId === m.id ? null : m.id;
           renderChat();
         });
@@ -250,7 +300,7 @@
         heights.forEach((h, idx) => {
           const s = document.createElement('span');
           s.style.height = `${h}px`;
-          s.style.animationDelay = `${(idx % 5) * 0.1}s`;
+          s.style.animationDelay = `${(idx % 5) * 0.09}s`;
           bars.appendChild(s);
         });
 
@@ -267,13 +317,46 @@
         bubble.textContent = m.text;
       }
 
+      bubble.addEventListener('click', () => {
+        m.reactions = m.reactions || [];
+        const nextEmoji = quickCycle[m.reactions.length % quickCycle.length];
+        if (m.reactions.includes(nextEmoji)) {
+          m.reactions = m.reactions.filter((r) => r !== nextEmoji);
+        } else {
+          m.reactions.push(nextEmoji);
+        }
+        renderChat();
+      });
+
+      row.appendChild(bubble);
+
+      if (m.reactions && m.reactions.length > 0) {
+        const reacts = document.createElement('div');
+        reacts.className = 'msg-reactions';
+        m.reactions.forEach((em) => {
+          const pill = document.createElement('span');
+          pill.className = 'react-pill';
+          pill.textContent = `${em} 1`;
+          reacts.appendChild(pill);
+        });
+        row.appendChild(reacts);
+      }
+
       const meta = document.createElement('div');
       meta.className = 'msg-meta mono';
       meta.textContent = m.sender === 'me' ? `${m.time} ✓✓` : m.time;
 
-      row.append(bubble, meta);
+      row.appendChild(meta);
       feed.appendChild(row);
     });
+
+    if (state.partnerTyping) {
+      const typing = document.createElement('div');
+      typing.className = 'typing-row';
+      typing.innerHTML = '<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>';
+      feed.appendChild(typing);
+    }
+
     feed.scrollTop = feed.scrollHeight;
   }
 
@@ -294,6 +377,7 @@
         state.activeProxyId = p.id;
         $('active-route-label').textContent = `${p.type} · ${p.ping}`;
         renderProxies();
+        showToast(`${i18n[state.lang].toast_route} ${p.type} (${p.ping})`);
       });
       list.appendChild(item);
     });
@@ -313,7 +397,7 @@
         <div class="faq-a"><div class="faq-a-inner">${item.a}</div></div>
       `;
       const body = el.querySelector('.faq-a');
-      if (idx === 0) body.style.maxHeight = '240px';
+      if (idx === 0) body.style.maxHeight = '260px';
       el.querySelector('.faq-q').addEventListener('click', () => {
         const isOpen = el.classList.toggle('open');
         body.style.maxHeight = isOpen ? `${body.scrollHeight + 24}px` : '0px';
@@ -346,10 +430,11 @@
       const data = await res.json();
       const tag = data.tag_name || FALLBACK_VERSION;
       const exe = (data.assets || []).find((a) => /\.exe$/i.test(a.name));
+      const sizeMb = exe && exe.size ? `${(exe.size / (1024 * 1024)).toFixed(1)} MB` : '';
       state.release = {
         tag,
         url: exe ? exe.browser_download_url : (data.html_url || RELEASES_URL),
-        assetName: exe ? exe.name : 'Setup-x64.exe',
+        assetName: exe ? (sizeMb ? `${exe.name} (${sizeMb})` : exe.name) : 'Setup-x64.exe',
         body: (data.body || '').trim() || state.release.body,
       };
       applyReleaseInfo();
@@ -361,31 +446,38 @@
   }
 
   function wireEvents() {
-    $('lang-toggle').addEventListener('click', () => {
-      state.lang = state.lang === 'en' ? 'fa' : 'en';
-      localStorage.setItem('bbbl_lang', state.lang);
-      applyTranslations();
+    // Segmented language toggle
+    document.querySelectorAll('#lang-segmented .lang-opt').forEach((btn) => {
+      btn.addEventListener('click', () => switchLanguage(btn.dataset.setLang));
     });
 
+    // Sliding preview tabs
+    const tabsWrap = $('preview-tabs');
     document.querySelectorAll('.preview-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (state.tab === btn.dataset.tab) return;
         state.tab = btn.dataset.tab;
+        if (tabsWrap) tabsWrap.dataset.tab = state.tab;
         document.querySelectorAll('.preview-tab').forEach((b) => b.classList.toggle('active', b === btn));
         $('panel-chat').style.display = state.tab === 'chat' ? 'flex' : 'none';
         $('panel-proxy').style.display = state.tab === 'proxy' ? 'flex' : 'none';
       });
     });
 
+    // Status pills
     document.querySelectorAll('#status-switcher .status-pill-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.status = btn.dataset.status;
         document.querySelectorAll('#status-switcher .status-pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
         const dot = $('self-status-dot');
         dot.className = `status-dot status-${state.status}`;
-        $('self-status-text').textContent = i18n[state.lang].status_labels[state.status];
+        const label = i18n[state.lang].status_labels[state.status];
+        $('self-status-text').textContent = label;
+        showToast(`${i18n[state.lang].toast_status} ${label}`);
       });
     });
 
+    // Live interactive chat + simulated partner typing reply
     $('chat-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const input = $('chat-input');
@@ -394,9 +486,24 @@
       const now = new Date();
       const hh = String(now.getHours()).padStart(2, '0');
       const mm = String(now.getMinutes()).padStart(2, '0');
-      state.messages.push({ id: `m${Date.now()}`, sender: 'me', type: 'text', text: val, time: `${hh}:${mm}` });
+      state.messages.push({ id: `m${Date.now()}`, sender: 'me', type: 'text', text: val, time: `${hh}:${mm}`, reactions: [] });
       input.value = '';
+      state.partnerTyping = true;
       renderChat();
+
+      const isFa = rtlRegex.test(val) || state.lang === 'fa';
+      setTimeout(() => {
+        state.partnerTyping = false;
+        state.messages.push({
+          id: `r${Date.now()}`,
+          sender: 'peer',
+          type: 'text',
+          text: isFa ? 'عالیه! الان آنلاینم ⚡' : 'Got it! Ready when you are ⚡',
+          time: `${hh}:${mm}`,
+          reactions: ['👍'],
+        });
+        renderChat();
+      }, 850);
     });
 
     // Spotlight mouse tracking on bento cards
@@ -407,6 +514,14 @@
         card.style.setProperty('--my', `${e.clientY - rect.top}px`);
       });
     });
+
+    // Top scroll progress bar
+    const progressEl = $('scroll-progress');
+    window.addEventListener('scroll', () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const pct = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      if (progressEl) progressEl.style.transform = `scaleX(${pct})`;
+    }, { passive: true });
 
     // Modal controls
     const modal = $('changelog-modal');
@@ -429,7 +544,7 @@
           }
         });
       },
-      { threshold: 0.12 }
+      { threshold: 0.1 }
     );
     document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
   }

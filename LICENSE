@@ -1,0 +1,45 @@
+BBBL PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 oryvexofficial / Muvixo (https://bbbl.ir)
+All Rights Reserved.
+
+1. OWNERSHIP & COPYRIGHT
+   This software, including all source code, Dart/Flutter files, native C++/Win32
+   code, Cloudflare Worker / Durable Object modules, web pages (bbbl.ir), UI
+   designs, icons, logos, banners, audio assets, installers, and documentation
+   (collectively, the "Software"), is the exclusive intellectual property of
+   oryvexofficial / Muvixo ("Author") and is protected by applicable copyright
+   and intellectual property laws worldwide.
+
+2. RESTRICTIONS (NO COPYING OR REDISTRIBUTION)
+   Unless you have received explicit, prior written permission signed by the
+   Author, you are strictly prohibited from:
+     a) Copying, cloning, reproducing, or duplicating any portion of the source
+        code, design assets, or compiled binaries for redistribution or reuse;
+     b) Modifying, adapting, translating, or creating derivative works based
+        upon the Software or any part thereof;
+     c) Distributing, publishing, hosting, mirroring, selling, renting, leasing,
+        sublicensing, or transferring the Software to any third party;
+     d) Removing, altering, or obscuring any copyright notices, branding,
+        watermarks, or proprietary markings in the Software;
+     e) Using any portion of the Software's code, branding, or architecture in
+        another commercial, non-commercial, or open-source project.
+
+3. PERMITTED END-USER USE
+   Official compiled release binaries downloaded directly from the official
+   BBBL Releases page or https://bbbl.ir may be installed and run by end users
+   solely for personal, non-commercial use. No license or right to the source
+   code is granted by making this repository viewable.
+
+4. THIRD-PARTY ASSETS
+   Bundled open font families (Inter, Vazirmatn, JetBrainsMono) remain subject
+   to their respective SIL Open Font License 1.1 terms.
+
+5. DISCLAIMER OF WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL
+   THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM
+   OR IN CONNECTION WITH THE SOFTWARE.
+
+Contact: oryvex_official@proton.me | https://bbbl.ir

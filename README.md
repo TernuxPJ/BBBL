@@ -102,4 +102,4 @@ flutter build windows --release
 
 ## License
 
-Released under the MIT License. Bundled fonts (`Inter`, `Vazirmatn`, `JetBrainsMono`) are distributed under the SIL Open Font License 1.1.
+Copyright © 2026 **oryvexofficial / Muvixo** (`bbbl.ir`). **All Rights Reserved.** Unauthorized copying, modification, or redistribution of this codebase is strictly prohibited (see [`LICENSE`](LICENSE)). Bundled fonts (`Inter`, `Vazirmatn`, `JetBrainsMono`) remain under SIL OFL 1.1.
