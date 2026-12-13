@@ -269,6 +269,34 @@ export class BbblRoom extends DurableObject {
     const url = new URL(request.url);
     const roomCode = (url.searchParams.get('room') || 'BBBL-01').trim().toUpperCase();
 
+    if (url.pathname === '/__lock_check') {
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS worker_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+      `);
+      const rows = this.sql.exec("SELECT value FROM worker_meta WHERE key = 'bound_room'").toArray();
+      if (rows.length === 0) {
+        this.sql.exec("INSERT INTO worker_meta (key, value) VALUES ('bound_room', ?)", roomCode);
+        return new Response(
+          JSON.stringify({ ok: true, bound_room: roomCode }),
+          { headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+        );
+      }
+      const boundRoom = String(rows[0].value || '').trim().toUpperCase();
+      if (boundRoom && boundRoom !== roomCode) {
+        return new Response(
+          JSON.stringify({ ok: false, bound_room: boundRoom }),
+          { status: 403, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, bound_room: boundRoom || roomCode }),
+        { headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+      );
+    }
+
     if (url.pathname === '/stats') {
       return new Response(
         JSON.stringify({

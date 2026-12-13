@@ -69,5 +69,5 @@ flutter:
           weight: 500
         - asset: assets/fonts/GeistMono-SemiBold.ttf
           weight: 600
-        - asset: assets/fonts/GeistMono-SemiBold.ttf
+        - asset: assets/fonts/GeistMono-Bold.ttf
           weight: 700

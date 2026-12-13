@@ -53,6 +53,40 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
 
   bool _testingRelay = false;
   RelayConnectionTestResult? _testResult;
+  bool _newRoomDeployBanner = false;
+
+  String get _normalizedInitialRoom =>
+      widget.controller.settings.roomCode.trim().toUpperCase();
+
+  String get _normalizedDraftRoom {
+    final raw = _roomCtrl.text.trim().toUpperCase();
+    return raw.isEmpty ? 'BBBL-01' : raw;
+  }
+
+  bool get _roomChangedNeedsNewWss {
+    final oldUrl = widget.controller.settings.relayUrl.trim().toLowerCase();
+    final newUrl = _relayUrlCtrl.text.trim().toLowerCase();
+    if (oldUrl.isEmpty) return false;
+    if (_normalizedDraftRoom == _normalizedInitialRoom) return false;
+    return newUrl.isEmpty || newUrl == oldUrl;
+  }
+
+  void _startNewRoomDeployFlow({bool clearRoomIfUnchanged = false}) {
+    setState(() {
+      if (clearRoomIfUnchanged && _normalizedDraftRoom == _normalizedInitialRoom) {
+        _roomCtrl.text = '';
+      }
+      _relayUrlCtrl.clear();
+      _cfTokenCtrl.clear();
+      _rememberCfToken = false;
+      _deployLogs.clear();
+      _deployStatusMsg = null;
+      _deploySuccess = false;
+      _testResult = null;
+      _newRoomDeployBanner = true;
+    });
+    _tabCtrl.animateTo(1);
+  }
 
   @override
   void initState() {
@@ -103,6 +137,40 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   }
 
   Future<void> _saveAndClose() async {
+    if (_roomChangedNeedsNewWss) {
+      final goDeploy = await showBbblAnimatedDialog<bool>(
+        context: context,
+        barrierLabel: 'New WSS URL Required',
+        builder: (ctx) => AlertDialog(
+          title: const Text('New Relay WSS URL Required'),
+          content: Text(
+            'You changed the room from #$_normalizedInitialRoom to #$_normalizedDraftRoom.\n\n'
+            'Each Cloudflare Worker is dedicated to 1 private room. To switch or create a new room, '
+            'paste a different Relay WSS URL or deploy a new Worker on another Cloudflare account.',
+            style: const TextStyle(
+              fontSize: 13,
+              color: BbblColors.textSecondary,
+              height: 1.5,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Enter New WSS / Deploy'),
+            ),
+          ],
+        ),
+      );
+      if (goDeploy == true && mounted) {
+        _startNewRoomDeployFlow();
+      }
+      return;
+    }
+
     final cur = widget.controller.settings;
     final next = cur.copyWith(
       displayName: _nameCtrl.text.trim().isEmpty ? 'Player' : _nameCtrl.text.trim(),
@@ -162,9 +230,14 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
 
     if (result.success && result.wssUrl != null) {
       final cur = widget.controller.settings;
+      setState(() => _newRoomDeployBanner = false);
       await widget.controller.updateSettings(
         cur.copyWith(
+          displayName: _nameCtrl.text.trim().isEmpty ? cur.displayName : _nameCtrl.text.trim(),
+          roomCode: _normalizedDraftRoom,
           relayUrl: result.wssUrl!,
+          avatarData: _avatarData,
+          clearAvatar: _avatarData == null,
           cloudflareWorkerName: _workerNameCtrl.text.trim().isEmpty
               ? 'bbbl-relay'
               : _workerNameCtrl.text.trim(),
@@ -334,13 +407,16 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
             ],
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 16),
         Row(
           children: [
             Expanded(
               child: TextField(
                 controller: _nameCtrl,
-                decoration: const InputDecoration(labelText: 'Display Name'),
+                decoration: const InputDecoration(
+                  labelText: 'Your Display Name',
+                  helperText: 'Change your name or avatar anytime in this room.',
+                ),
                 onChanged: (_) => setState(() {}),
               ),
             ),
@@ -351,12 +427,74 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                 decoration: const InputDecoration(
                   labelText: 'Private Room Code (Max 2 People)',
                   hintText: 'BBBL-01',
+                  helperText: 'Changing room requires a new Relay WSS URL.',
                 ),
+                onChanged: (_) => setState(() {}),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        if (_roomChangedNeedsNewWss) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: BbblColors.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: BbblColors.warning),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Room changed (#$_normalizedInitialRoom → #$_normalizedDraftRoom) — New WSS URL required',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: BbblColors.warning,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Each Cloudflare Worker supports only 1 room. Paste a different Relay WSS URL below, or deploy a new Worker on another Cloudflare account.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: BbblColors.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _relayUrlCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: BbblTheme.monoStyle(fontSize: 12, color: BbblColors.textPrimary),
+                  decoration: const InputDecoration(
+                    labelText: 'New Relay WSS URL',
+                    hintText: 'wss://new-worker.<other-account>.workers.dev/ws',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => _startNewRoomDeployFlow(),
+                  icon: const BbblIcon('cloud', size: 14, color: BbblColors.textPrimary),
+                  label: const Text('Deploy New Room on Another Cloudflare Account'),
+                ),
+              ],
+            ),
+          ),
+        ] else ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: () => _startNewRoomDeployFlow(clearRoomIfUnchanged: true),
+              icon: const BbblIcon('cloud', size: 14, color: BbblColors.textPrimary),
+              label: const Text('Create New Room (Deploy on Another Account)'),
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
         _switchRow(
           title: 'Automatic Native Windows Game Detection',
           subtitle:
@@ -404,6 +542,39 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        if (_newRoomDeployBanner) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: BbblColors.bg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: BbblColors.warning),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Setting up New Room #$_normalizedDraftRoom',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: BbblColors.warning,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Paste a different Relay WSS URL below, OR paste an API Token from another Cloudflare account and click "Deploy Relay Now" to create a fresh Worker.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: BbblColors.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const Text(
           'Active Relay Endpoint',
           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),

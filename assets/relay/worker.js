@@ -24,6 +24,16 @@ function normalizeRoomCode(raw) {
   return cleaned.slice(0, 48) || 'BBBL-01';
 }
 
+async function checkWorkerRoomLock(env, roomCode) {
+  const lockId = env.BBBL_ROOM.idFromName('__WORKER_ROOM_LOCK__');
+  const lockStub = env.BBBL_ROOM.get(lockId);
+  const res = await lockStub.fetch(
+    `https://lock.internal/__lock_check?room=${encodeURIComponent(roomCode)}`,
+    { method: 'GET' }
+  );
+  return res.json();
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -37,8 +47,9 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'bbbl-relay',
-        version: '1.1.0',
+        version: '1.2.0',
         chunked_snapshot: true,
+        single_room_lock: true,
         max_users_per_room: 2,
         storage_engine: 'durable-object-sqlite',
         hibernation: true,
@@ -51,6 +62,22 @@ export default {
     }
 
     const roomCode = normalizeRoomCode(url.searchParams.get('room'));
+
+    if (path === '/stats' || path === '/ws') {
+      const lock = await checkWorkerRoomLock(env, roomCode);
+      if (!lock.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'room_locked',
+            bound_room: lock.bound_room,
+            message: `This Cloudflare Worker is bound to room #${lock.bound_room}. To create a new room, deploy a new Worker on another Cloudflare account.`,
+          },
+          403
+        );
+      }
+    }
+
     const id = env.BBBL_ROOM.idFromName(roomCode);
     const stub = env.BBBL_ROOM.get(id);
 

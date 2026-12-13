@@ -195,12 +195,14 @@ void BbblNativeOverlay::LoadBundledFonts() {
 
   std::wstring fonts_dir = exe_dir + L"\\data\\flutter_assets\\assets\\fonts\\";
   const wchar_t* files[] = {
-      L"Inter-Regular.ttf",
-      L"Inter-Bold.ttf",
+      L"Geist-Regular.ttf",
+      L"Geist-Medium.ttf",
+      L"Geist-SemiBold.ttf",
+      L"Geist-Bold.ttf",
       L"Vazirmatn-Regular.ttf",
       L"Vazirmatn-Bold.ttf",
-      L"JetBrainsMono-Regular.ttf",
-      L"JetBrainsMono-Bold.ttf",
+      L"GeistMono-Regular.ttf",
+      L"GeistMono-Bold.ttf",
   };
 
   auto collection = std::make_unique<Gdiplus::PrivateFontCollection>();
@@ -242,7 +244,7 @@ std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeTextFont(
   if (ContainsRtlChars(text)) {
     return MakeFont(L"Vazirmatn", L"Segoe UI", size_pt, style);
   }
-  return MakeFont(L"Inter", L"Segoe UI", size_pt, style);
+  return MakeFont(L"Geist", L"Segoe UI", size_pt, style);
 }
 
 void BbblNativeOverlay::RegisterClasses() {
@@ -509,7 +511,7 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                 &border,
                 1.0f);
 
-  auto badge_font_ptr = MakeFont(L"Inter", L"Segoe UI", 13.0f, Gdiplus::FontStyleBold);
+  auto badge_font_ptr = MakeFont(L"Geist", L"Segoe UI", 13.0f, Gdiplus::FontStyleBold);
   Gdiplus::Font& badge_font = *badge_font_ptr;
   Gdiplus::SolidBrush accent_brush(accent);
   Gdiplus::StringFormat center_fmt;
@@ -534,7 +536,7 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                   static_cast<Gdiplus::REAL>(S(6, scale)),
                   hov);
   }
-  auto close_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular);
+  auto close_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular);
   Gdiplus::Font& close_font = *close_font_ptr;
   Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 148, 163, 184));
   Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(toast_close_rect_.left),
@@ -562,7 +564,7 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                           static_cast<Gdiplus::REAL>(S(22, scale)));
   g.DrawString(toast_title_.c_str(), -1, &title_font, title_rc, &left_trim, &white_brush);
 
-  auto time_font_ptr = MakeFont(L"JetBrains Mono", L"Consolas", 8.5f, Gdiplus::FontStyleRegular);
+  auto time_font_ptr = MakeFont(L"Geist Mono", L"Consolas", 8.5f, Gdiplus::FontStyleRegular);
   Gdiplus::Font& time_font = *time_font_ptr;
   Gdiplus::StringFormat right_fmt;
   right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
@@ -806,17 +808,17 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   g.DrawRectangle(&outer_pen, 0.6f, 0.6f, static_cast<Gdiplus::REAL>(w) - 1.2f,
                   static_cast<Gdiplus::REAL>(h) - 1.2f);
 
-  auto bold_font_ptr = MakeFont(L"Inter", L"Segoe UI", 11.0f, Gdiplus::FontStyleBold);
+  auto bold_font_ptr = MakeFont(L"Geist", L"Segoe UI", 11.0f, Gdiplus::FontStyleBold);
   Gdiplus::Font& bold_font = *bold_font_ptr;
-  auto med_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.8f, Gdiplus::FontStyleRegular);
+  auto med_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.8f, Gdiplus::FontStyleRegular);
   Gdiplus::Font& med_font = *med_font_ptr;
-  auto btn_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.8f, Gdiplus::FontStyleBold);
+  auto btn_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.8f, Gdiplus::FontStyleBold);
   Gdiplus::Font& btn_font = *btn_font_ptr;
   auto sub_font_ptr = MakeTextFont(tray_state_.subtitle, 9.0f, Gdiplus::FontStyleRegular);
   Gdiplus::Font& sub_font = *sub_font_ptr;
-  auto pill_font_ptr = MakeFont(L"Inter", L"Segoe UI", 8.5f, Gdiplus::FontStyleBold);
+  auto pill_font_ptr = MakeFont(L"Geist", L"Segoe UI", 8.5f, Gdiplus::FontStyleBold);
   Gdiplus::Font& pill_font = *pill_font_ptr;
-  auto mono_font_ptr = MakeFont(L"JetBrains Mono", L"Consolas", 9.5f, Gdiplus::FontStyleRegular);
+  auto mono_font_ptr = MakeFont(L"Geist Mono", L"Consolas", 9.5f, Gdiplus::FontStyleRegular);
   Gdiplus::Font& mono_font = *mono_font_ptr;
 
   Gdiplus::SolidBrush white_brush(white);
