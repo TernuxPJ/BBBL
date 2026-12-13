@@ -39,7 +39,9 @@ class ChatPanel extends StatefulWidget {
 }
 
 class _ChatPanelState extends State<ChatPanel> {
-  final TextEditingController _inputCtrl = TextEditingController();
+  final AppleEmojiTextEditingController _inputCtrl =
+      AppleEmojiTextEditingController();
+  final ScrollController _inputScrollCtrl = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _inputFocus = FocusNode();
@@ -99,6 +101,7 @@ class _ChatPanelState extends State<ChatPanel> {
     _recordTicker?.cancel();
     _typingStopTimer?.cancel();
     _inputCtrl.dispose();
+    _inputScrollCtrl.dispose();
     _searchCtrl.dispose();
     _scrollCtrl.removeListener(_onScrollChanged);
     _scrollCtrl.dispose();
@@ -1367,15 +1370,18 @@ class _ChatPanelState extends State<ChatPanel> {
                             color: Colors.white,
                           ),
                         ),
-                        Text(
+                        AppleEmojiText(
                           _editingMessage != null
                               ? _editingMessage!.body
                               : _replyingTo!.previewText,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: BbblColors.textMuted,
+                          style: TextDirectionHelper.adaptiveStyle(
+                            _editingMessage != null
+                                ? _editingMessage!.body
+                                : _replyingTo!.previewText,
+                            fontSize: 12,
+                            color: BbblColors.textSecondary,
                           ),
                         ),
                       ],
@@ -1644,38 +1650,52 @@ class _ChatPanelState extends State<ChatPanel> {
                   ),
                 },
                 child: Directionality(
-                textDirection: dir,
-                child: TextField(
-                  controller: _inputCtrl,
-                  focusNode: _inputFocus,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onChanged: _onInputChanged,
-                  onSubmitted: (_) => _sendMessage(),
-                  style: TextDirectionHelper.adaptiveStyle(
-                    _inputCtrl.text,
-                    fontSize: 13.5,
-                    color: BbblColors.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: _editingMessage != null
-                        ? 'Edit your message...'
-                        : 'Message ${c.friendPresence?.displayName ?? c.settings.roomCode}...',
-                    hintStyle: const TextStyle(
-                      fontFamily: BbblTheme.fontSans,
-                      fontFamilyFallback: BbblTheme.fontFallback,
-                      color: BbblColors.textMuted,
-                      fontSize: 13,
-                    ),
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  textDirection: dir,
+                  child: Builder(
+                    builder: (context) {
+                      final inputStyle = TextDirectionHelper.adaptiveStyle(
+                        _inputCtrl.text,
+                        fontSize: 13.5,
+                        color: BbblColors.textPrimary,
+                      );
+                      const inputPad = EdgeInsets.symmetric(horizontal: 8, vertical: 8);
+                      return AppleEmojiComposerOverlay(
+                        controller: _inputCtrl,
+                        scrollController: _inputScrollCtrl,
+                        style: inputStyle,
+                        textDirection: dir,
+                        contentPadding: inputPad,
+                        child: TextField(
+                          controller: _inputCtrl,
+                          scrollController: _inputScrollCtrl,
+                          focusNode: _inputFocus,
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.send,
+                          onChanged: _onInputChanged,
+                          onSubmitted: (_) => _sendMessage(),
+                          style: inputStyle,
+                          decoration: InputDecoration(
+                            hintText: _editingMessage != null
+                                ? 'Edit your message...'
+                                : 'Message ${c.friendPresence?.displayName ?? c.settings.roomCode}...',
+                            hintStyle: const TextStyle(
+                              fontFamily: BbblTheme.fontSans,
+                              fontFamilyFallback: BbblTheme.fontFallback,
+                              color: BbblColors.textMuted,
+                              fontSize: 13,
+                            ),
+                            filled: false,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: inputPad,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
-              ),
               ),
             ),
           ),
@@ -2010,6 +2030,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                               child: AppleEmojiText(
                                 msg.body,
                                 textDirection: textDir,
+                                allowJumbo: true,
                                 style: TextDirectionHelper.adaptiveStyle(
                                   msg.body,
                                   fontSize: 13.5,
@@ -2541,8 +2562,9 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
               ],
               if (caption.isNotEmpty) ...[
                 const SizedBox(height: 6),
-                Text(
+                AppleEmojiText(
                   caption,
+                  textDirection: TextDirectionHelper.detectDirection(caption),
                   style: TextDirectionHelper.adaptiveStyle(
                     caption,
                     fontSize: 12.5,

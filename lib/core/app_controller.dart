@@ -1665,6 +1665,9 @@ class AppController extends ChangeNotifier {
   void sendNudge(String reason) {
     if (_connectionState != WsConnectionState.connected) return;
     _ws.sendNudge(reason);
+    if (_settings.soundEffectsEnabled) {
+      _notifications.playChime(urgent: true);
+    }
     showToast(
       title: 'Nudge Sent',
       message: reason,

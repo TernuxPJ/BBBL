@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/theme/bbbl_theme.dart';
@@ -12,8 +13,10 @@ class AppleEmojiRegistry {
   static bool _initialized = false;
   static bool _emojiFontLoaded = false;
 
+  static bool get hasBundledAssets => _available.isNotEmpty;
+
   /// Dynamically registers bundled AppleColorEmoji.ttf (when fetched during CI)
-  /// so EditableText / TextField renders native Apple Color Emojis instead of Segoe UI Emoji.
+  /// so EditableText / TextField has Apple emoji fallback when PNGs are absent.
   static Future<void> loadEmojiFont() async {
     if (_emojiFontLoaded) return;
     _emojiFontLoaded = true;
@@ -23,7 +26,7 @@ class AppleEmojiRegistry {
       loader.addFont(Future<ByteData>.value(data));
       await loader.load();
     } catch (_) {
-      // Optional asset in local dev builds; falls back cleanly to system emoji font.
+      // Optional asset in local dev builds; PNG overlay + system fallback remain active.
     }
   }
 
@@ -41,6 +44,20 @@ class AppleEmojiRegistry {
     } catch (_) {
       // Graceful fallback to native font glyphs if manifest cannot be read.
     }
+  }
+
+  /// Returns true if [text] consists exclusively of 1..3 emojis (plus optional spaces).
+  static bool isEmojiOnly(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    var emojiCount = 0;
+    for (final cluster in trimmed.characters) {
+      if (cluster.trim().isEmpty) continue;
+      if (resolveAsset(cluster) == null) return false;
+      emojiCount++;
+      if (emojiCount > 3) return false;
+    }
+    return emojiCount >= 1;
   }
 
   /// Resolves a Unicode emoji grapheme cluster to its bundled Apple PNG asset path, or null.
@@ -81,6 +98,191 @@ class AppleEmojiRegistry {
     }
 
     return null;
+  }
+}
+
+/// TextEditingController that makes bundled Apple-emoji clusters transparent inside
+/// EditableText while keeping 100% native UTF-16 cursor, selection, IME, and RTL behavior.
+/// Pair with [AppleEmojiComposerOverlay] to paint the crisp Apple Emoji PNGs on top.
+class AppleEmojiTextEditingController extends TextEditingController {
+  AppleEmojiTextEditingController({super.text});
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final baseStyle = style ?? const TextStyle();
+    if (!AppleEmojiRegistry.hasBundledAssets || text.isEmpty) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+
+    final spans = <InlineSpan>[];
+    final buf = StringBuffer();
+    var hasAnyEmoji = false;
+
+    for (final cluster in text.characters) {
+      final asset = AppleEmojiRegistry.resolveAsset(cluster);
+      if (asset != null) {
+        hasAnyEmoji = true;
+        if (buf.isNotEmpty) {
+          spans.add(TextSpan(text: buf.toString(), style: baseStyle));
+          buf.clear();
+        }
+        spans.add(
+          TextSpan(
+            text: cluster,
+            style: baseStyle.copyWith(color: Colors.transparent),
+          ),
+        );
+      } else {
+        buf.write(cluster);
+      }
+    }
+
+    if (!hasAnyEmoji) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+
+    if (buf.isNotEmpty) {
+      spans.add(TextSpan(text: buf.toString(), style: baseStyle));
+    }
+
+    return TextSpan(style: baseStyle, children: spans);
+  }
+}
+
+/// Paints crisp bundled Apple Emoji PNGs directly over transparent emoji glyphs
+/// inside a [TextField] controlled by [AppleEmojiTextEditingController].
+class AppleEmojiComposerOverlay extends StatelessWidget {
+  const AppleEmojiComposerOverlay({
+    super.key,
+    required this.controller,
+    required this.scrollController,
+    required this.style,
+    required this.textDirection,
+    required this.contentPadding,
+    required this.child,
+  });
+
+  final TextEditingController controller;
+  final ScrollController scrollController;
+  final TextStyle style;
+  final TextDirection textDirection;
+  final EdgeInsets contentPadding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        child,
+        if (AppleEmojiRegistry.hasBundledAssets)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRect(
+                child: AnimatedBuilder(
+                  animation: Listenable.merge([controller, scrollController]),
+                  builder: (context, _) {
+                    final text = controller.text;
+                    if (text.isEmpty) return const SizedBox.shrink();
+
+                    // Collect UTF-16 ranges of clusters with bundled Apple PNGs
+                    final matches = <({int start, int end, String asset})>[];
+                    var offset = 0;
+                    for (final cluster in text.characters) {
+                      final len = cluster.length;
+                      final asset = AppleEmojiRegistry.resolveAsset(cluster);
+                      if (asset != null) {
+                        matches.add((start: offset, end: offset + len, asset: asset));
+                      }
+                      offset += len;
+                    }
+                    if (matches.isEmpty) return const SizedBox.shrink();
+
+                    final scrollOffset = scrollController.hasClients
+                        ? scrollController.offset
+                        : 0.0;
+                    final textScaler = MediaQuery.textScalerOf(context);
+
+                    return LayoutBuilder(
+                      builder: (context, constraints) {
+                        final maxTextWidth = math.max(
+                          1.0,
+                          constraints.maxWidth - contentPadding.horizontal,
+                        );
+                        final painter = TextPainter(
+                          text: TextSpan(text: text, style: style),
+                          textDirection: textDirection,
+                          textScaler: textScaler,
+                        )..layout(minWidth: maxTextWidth, maxWidth: maxTextWidth);
+
+                        final positioned = <Widget>[];
+                        final baseEmojiSize = (style.fontSize ?? 13.5) * 1.24;
+
+                        for (final m in matches) {
+                          final boxes = painter.getBoxesForSelection(
+                            TextSelection(baseOffset: m.start, extentOffset: m.end),
+                          );
+                          if (boxes.isEmpty) continue;
+                          final box = boxes.first;
+                          final boxW = (box.right - box.left).abs();
+                          final boxH = (box.bottom - box.top).abs();
+                          final drawSize = math.max(
+                            baseEmojiSize,
+                            math.min(boxW, boxH) * 0.96,
+                          );
+                          final left = contentPadding.left +
+                              box.left +
+                              (boxW - drawSize) / 2.0;
+                          final top = contentPadding.top +
+                              box.top +
+                              (boxH - drawSize) / 2.0 -
+                              scrollOffset;
+
+                          positioned.add(
+                            Positioned(
+                              left: left,
+                              top: top,
+                              width: drawSize,
+                              height: drawSize,
+                              child: Image.asset(
+                                m.asset,
+                                width: drawSize,
+                                height: drawSize,
+                                cacheWidth: (drawSize * 2).round(),
+                                cacheHeight: (drawSize * 2).round(),
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.low,
+                                gaplessPlayback: true,
+                              ),
+                            ),
+                          );
+                        }
+                        painter.dispose();
+
+                        return Stack(
+                          clipBehavior: Clip.none,
+                          children: positioned,
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 
@@ -140,6 +342,7 @@ class AppleEmojiText extends StatelessWidget {
     this.textDirection,
     this.maxLines,
     this.overflow,
+    this.allowJumbo = false,
   });
 
   final String text;
@@ -147,10 +350,12 @@ class AppleEmojiText extends StatelessWidget {
   final TextDirection? textDirection;
   final int? maxLines;
   final TextOverflow? overflow;
+  final bool allowJumbo;
 
   @override
   Widget build(BuildContext context) {
-    final emojiSize = (style.fontSize ?? 13.5) * 1.24;
+    final isJumbo = allowJumbo && AppleEmojiRegistry.isEmojiOnly(text);
+    final emojiSize = isJumbo ? 28.0 : (style.fontSize ?? 13.5) * 1.24;
     final spans = <InlineSpan>[];
     final buf = StringBuffer();
     var hasAppleEmoji = false;
@@ -167,7 +372,7 @@ class AppleEmojiText extends StatelessWidget {
           WidgetSpan(
             alignment: PlaceholderAlignment.middle,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 1),
+              padding: EdgeInsets.symmetric(horizontal: isJumbo ? 2.5 : 1),
               child: Image.asset(
                 asset,
                 width: emojiSize,
@@ -177,6 +382,10 @@ class AppleEmojiText extends StatelessWidget {
                 fit: BoxFit.contain,
                 filterQuality: FilterQuality.low,
                 gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => Text(
+                  cluster,
+                  style: style.copyWith(fontSize: emojiSize * 0.85),
+                ),
               ),
             ),
           ),

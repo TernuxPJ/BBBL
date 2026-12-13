@@ -800,11 +800,27 @@ class AudioSttService {
       final winmm = DynamicLibrary.open('winmm.dll');
       final playSoundW = winmm
           .lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
-      playSoundW(
+      final playedMem = playSoundW(
         _playBufPtr!.cast<Void>(),
         0,
         _sndMemory | _sndAsync | _sndNoDefault,
       );
+      if (playedMem == 0) {
+        try {
+          final dir = Directory(
+            '${Directory.systemTemp.path}${Platform.pathSeparator}BBBL${Platform.pathSeparator}sounds',
+          );
+          if (!dir.existsSync()) dir.createSync(recursive: true);
+          final tmpFile = File('${dir.path}${Platform.pathSeparator}voice_play.wav');
+          tmpFile.writeAsBytesSync(prepared, flush: true);
+          final pathPtr = tmpFile.path.toNativeUtf16();
+          try {
+            playSoundW(pathPtr.cast<Void>(), 0, 0x00020000 | _sndAsync | _sndNoDefault);
+          } finally {
+            calloc.free(pathPtr);
+          }
+        } catch (_) {}
+      }
 
       final startedAt = DateTime.now();
       final totalAudioMs = max(1000, _activeTrackDurationSec * 1000);
