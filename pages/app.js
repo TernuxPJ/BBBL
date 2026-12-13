@@ -706,10 +706,24 @@
       loader.classList.add('hidden');
       setTimeout(() => loader.remove(), 420);
     };
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => setTimeout(dismiss, 120)).catch(dismiss);
+    if (document.fonts && document.fonts.load) {
+      Promise.allSettled([
+        document.fonts.load('400 16px "Inter"'),
+        document.fonts.load('500 16px "Inter"'),
+        document.fonts.load('600 16px "Inter"'),
+        document.fonts.load('700 16px "Inter"'),
+        document.fonts.load('400 16px "Vazirmatn"'),
+        document.fonts.load('500 16px "Vazirmatn"'),
+        document.fonts.load('600 16px "Vazirmatn"'),
+        document.fonts.load('700 16px "Vazirmatn"'),
+        document.fonts.load('400 16px "JetBrainsMono"'),
+        document.fonts.load('700 16px "JetBrainsMono"'),
+        document.fonts.ready,
+      ]).then(() => setTimeout(dismiss, 100)).catch(dismiss);
+    } else if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => setTimeout(dismiss, 100)).catch(dismiss);
     }
-    setTimeout(dismiss, 850);
+    setTimeout(dismiss, 2000);
   })();
 
   // Boot
