@@ -92,25 +92,50 @@ class ProxyService {
           .timeout(const Duration(seconds: 12));
     }
 
-    Object? lastError;
-    for (final proxy in candidates) {
-      if (!proxy.supportsWssTunnel) {
-        lastError = StateError(
-          'MTProto (${proxy.address}) only forwards Telegram DC traffic. '
-          'Select a SOCKS5/HTTP proxy or enable Auto-switch to tunnel BBBL WSS.',
-        );
-        if (settings.autoSwitch) continue;
-        throw lastError;
+    final wssCandidates = candidates.where((p) => p.supportsWssTunnel).toList();
+    final hasOnlyNonWss = wssCandidates.isEmpty;
+
+    // If user selected an MTProto proxy, also look for any SOCKS5/HTTP proxy in the list.
+    if (hasOnlyNonWss) {
+      for (final p in settings.proxies) {
+        if (p.supportsWssTunnel) wssCandidates.add(p);
       }
+    }
+
+    Object? lastError;
+    for (final proxy in wssCandidates) {
       try {
         final ws = await _connectWebSocketViaProxy(uri, proxy);
         onProxySelected?.call(proxy);
         return ws;
       } catch (e) {
         lastError = e;
-        if (!settings.autoSwitch) rethrow;
+        if (!settings.autoSwitch && !hasOnlyNonWss) rethrow;
       }
     }
+
+    // MTProto proxies only forward Telegram DC traffic (cannot tunnel arbitrary WSS).
+    // Instead of trapping BBBL in an infinite Reconnecting loop, seamlessly bridge
+    // via Windows System Proxy (if active) or Direct WSS.
+    if (hasOnlyNonWss || settings.autoSwitch) {
+      final sysProxy = await _detectSystemProxy();
+      if (sysProxy != null && sysProxy.supportsWssTunnel) {
+        try {
+          final ws = await _connectWebSocketViaProxy(uri, sysProxy);
+          onProxySelected?.call(sysProxy);
+          return ws;
+        } catch (e) {
+          lastError = e;
+        }
+      }
+      try {
+        return await WebSocket.connect(uri.toString())
+            .timeout(const Duration(seconds: 12));
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
     throw lastError ?? StateError('All configured proxies failed to connect.');
   }
 
@@ -159,16 +184,16 @@ class ProxyService {
       return _directHttpGet(uri, headers: headers, timeout: timeout);
     }
 
-    Object? lastError;
-    for (final proxy in candidates) {
-      if (!proxy.supportsWssTunnel) {
-        lastError = StateError(
-          'MTProto (${proxy.address}) cannot tunnel HTTPS requests. '
-          'Select a SOCKS5/HTTP proxy or enable Auto-switch.',
-        );
-        if (settings.autoSwitch) continue;
-        throw lastError;
+    final wssCandidates = candidates.where((p) => p.supportsWssTunnel).toList();
+    final hasOnlyNonWss = wssCandidates.isEmpty;
+    if (hasOnlyNonWss) {
+      for (final p in settings.proxies) {
+        if (p.supportsWssTunnel) wssCandidates.add(p);
       }
+    }
+
+    Object? lastError;
+    for (final proxy in wssCandidates) {
       try {
         return await _httpGetViaProxy(
           uri,
@@ -178,9 +203,31 @@ class ProxyService {
         );
       } catch (e) {
         lastError = e;
-        if (!settings.autoSwitch) rethrow;
+        if (!settings.autoSwitch && !hasOnlyNonWss) rethrow;
       }
     }
+
+    if (hasOnlyNonWss || settings.autoSwitch) {
+      final sysProxy = await _detectSystemProxy();
+      if (sysProxy != null && sysProxy.supportsWssTunnel) {
+        try {
+          return await _httpGetViaProxy(
+            uri,
+            sysProxy,
+            headers: headers,
+            timeout: timeout,
+          );
+        } catch (e) {
+          lastError = e;
+        }
+      }
+      try {
+        return await _directHttpGet(uri, headers: headers, timeout: timeout);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
     throw lastError ?? StateError('All configured proxies failed for HTTP GET.');
   }
 
@@ -298,7 +345,7 @@ class ProxyService {
               await tunSub?.cancel();
             } catch (_) {}
             try {
-              tunSock?.destroy();
+              tunSock?.close();
             } catch (_) {}
           }
         }
@@ -309,7 +356,7 @@ class ProxyService {
         await sub?.cancel();
       } catch (_) {}
       try {
-        rawSocket?.destroy();
+        rawSocket?.close();
       } catch (_) {}
     }
   }

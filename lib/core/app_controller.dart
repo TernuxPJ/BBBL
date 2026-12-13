@@ -85,6 +85,7 @@ class AppController extends ChangeNotifier {
 
   final List<ChatMessage> _messages = <ChatMessage>[];
   final Set<String> _hiddenMessageIds = <String>{};
+  final Set<String> _pendingDeleteIds = <String>{};
   List<ChatMessage> get messages => List.unmodifiable(
         _messages.where((m) => !_hiddenMessageIds.contains(m.id)),
       );
@@ -148,6 +149,7 @@ class AppController extends ChangeNotifier {
   Future<void> initialize() async {
     _settings = await _storage.loadSettings();
     _hiddenMessageIds.addAll(await _storage.loadHiddenMessageIds());
+    _pendingDeleteIds.addAll(await _storage.loadPendingDeleteIds());
     await _notifications.initialize();
     await _audioStt.refreshMicrophones();
     await _gameDetector.initialize();
@@ -191,6 +193,19 @@ class AppController extends ChangeNotifier {
         ..clear()
         ..addAll(snap.schedules);
       _storageStats = snap.storageStats;
+      if (_pendingDeleteIds.isNotEmpty) {
+        final serverIds = snap.messages.map((m) => m.id).toSet();
+        final confirmedGone = _pendingDeleteIds.where((id) => !serverIds.contains(id)).toList();
+        if (confirmedGone.isNotEmpty) {
+          _pendingDeleteIds.removeAll(confirmedGone);
+          unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
+        }
+        for (final stillThere in _pendingDeleteIds) {
+          if (serverIds.contains(stillThere)) {
+            _ws.deleteMessage(stillThere);
+          }
+        }
+      }
       _markUnreadFriendMessages();
       if (_settings.autoGameDetect) {
         final running = _gameDetector.scanNow();
@@ -256,8 +271,14 @@ class AppController extends ChangeNotifier {
     }));
 
     _subs.add(_ws.messageDeletedStream.listen((msgId) {
+      if (_audioStt.playbackState.playingMessageId == msgId) {
+        _audioStt.stopPlayback();
+      }
       final before = _messages.length;
       _messages.removeWhere((m) => m.id == msgId);
+      if (_pendingDeleteIds.remove(msgId)) {
+        unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
+      }
       if (_messages.length != before) notifyListeners();
     }));
 
@@ -349,7 +370,12 @@ class AppController extends ChangeNotifier {
     }));
 
     _subs.add(_ws.historyClearedStream.listen((stats) {
+      _audioStt.stopPlayback();
       _messages.clear();
+      if (_pendingDeleteIds.isNotEmpty) {
+        _pendingDeleteIds.clear();
+        unawaited(_storage.savePendingDeleteIds(_pendingDeleteIds));
+      }
       _storageStats = stats;
       showToast(title: 'History Cleared', message: 'All room messages have been cleared.');
       notifyListeners();
@@ -543,21 +569,35 @@ class AppController extends ChangeNotifier {
 
   /// One-sided delete (حذف یک‌طرفه): hides the message locally for this user only.
   Future<void> deleteMessageForMe(String messageId) async {
+    if (_audioStt.playbackState.playingMessageId == messageId) {
+      _audioStt.stopPlayback();
+    }
     _hiddenMessageIds.add(messageId);
     notifyListeners();
     await _storage.saveHiddenMessageIds(_hiddenMessageIds);
   }
 
   /// Two-sided delete (حذف دوطرفه): permanently deletes the message for both users.
-  void deleteMessage(String messageId) {
+  /// Also persists the ID locally and queues server retry on reconnect so deleted
+  /// voice/text messages never reappear even if the relay reconnects or runs an older worker.
+  Future<void> deleteMessage(String messageId) async {
+    if (_audioStt.playbackState.playingMessageId == messageId) {
+      _audioStt.stopPlayback();
+    }
     _messages.removeWhere((m) => m.id == messageId);
-    _hiddenMessageIds.remove(messageId);
+    _hiddenMessageIds.add(messageId);
+    _pendingDeleteIds.add(messageId);
     notifyListeners();
-    _ws.deleteMessage(messageId);
+    if (_connectionState == WsConnectionState.connected) {
+      _ws.deleteMessage(messageId);
+    }
+    await _storage.saveHiddenMessageIds(_hiddenMessageIds);
+    await _storage.savePendingDeleteIds(_pendingDeleteIds);
   }
 
   /// One-sided clear chat: hides all currently loaded messages locally for this user only.
   Future<void> clearChatForMe() async {
+    _audioStt.stopPlayback();
     for (final m in _messages) {
       _hiddenMessageIds.add(m.id);
     }
@@ -700,6 +740,15 @@ class AppController extends ChangeNotifier {
   }
 
   void clearRoomHistory() {
+    _audioStt.stopPlayback();
+    if (_messages.isNotEmpty) {
+      for (final m in _messages) {
+        _hiddenMessageIds.add(m.id);
+      }
+      _messages.clear();
+      unawaited(_storage.saveHiddenMessageIds(_hiddenMessageIds));
+      notifyListeners();
+    }
     if (_connectionState != WsConnectionState.connected) return;
     _ws.clearRoomHistory();
   }

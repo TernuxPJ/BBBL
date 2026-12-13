@@ -446,7 +446,11 @@ class _ChatPanelState extends State<ChatPanel> {
       barrierLabel: 'Delete message',
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => AlertDialog(
-          title: const Text('Delete message?'),
+          title: Text(
+            msg.hasAudio
+                ? 'Delete voice message?'
+                : (msg.hasImage ? 'Delete photo?' : 'Delete message?'),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1699,8 +1703,8 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
             // Hover Quick-Action Pill (Discord/Telegram style)
             if (_hovered)
               Positioned(
-                top: widget.grouped ? -10 : -4,
-                right: 12,
+                top: 2,
+                right: 10,
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                   decoration: BoxDecoration(

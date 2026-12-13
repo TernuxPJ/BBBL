@@ -139,8 +139,6 @@ body {
   from { opacity: 0; filter: blur(5px); transform: scale(1.012) translateY(6px); }
   to   { opacity: 1; filter: blur(0px); transform: scale(1) translateY(0); }
 }
-  to   { opacity: 1; filter: blur(0px); transform: scale(1); }
-}
 
 /* Fallback smooth language transition when View Transitions API is unavailable */
 .page-content {
@@ -162,23 +160,14 @@ body.lang-fading .page-content {
   z-index: 90;
   transform-origin: left center;
   transform: scaleX(0);
-  background: linear-gradient(90deg, rgba(255,255,255,0.45), #ffffff);
+  background: #ffffff;
   pointer-events: none;
   will-change: transform;
 }
 
 /* Subtle top ambient grid */
 .bg-grid {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image:
-    radial-gradient(circle at 50% -10%, rgba(255, 255, 255, 0.085), transparent 55%),
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 100% 100%, 48px 48px, 48px 48px;
-  mask-image: radial-gradient(ellipse 85% 65% at 50% 0%, #000 35%, transparent 100%);
+  display: none;
 }
 
 a { color: inherit; text-decoration: none; }
@@ -210,9 +199,7 @@ button {
   position: sticky;
   top: 0;
   z-index: 50;
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  background: rgba(8, 8, 10, 0.78);
+  background: var(--bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
@@ -305,7 +292,6 @@ button {
   height: calc(100% - 6px);
   border-radius: 7px;
   background: #ffffff;
-  box-shadow: 0 2px 10px rgba(255, 255, 255, 0.18);
   transition: transform 340ms var(--ease-spring);
   pointer-events: none;
 }
@@ -341,7 +327,7 @@ button {
   font-size: 13.5px;
   border-radius: 10px;
   padding: 10px 18px;
-  transition: transform 0.2s var(--ease-spring), background 0.16s ease, border-color 0.16s ease, box-shadow 0.22s ease;
+  transition: transform 0.2s var(--ease-spring), background 0.16s ease, border-color 0.16s ease;
   white-space: nowrap;
 }
 
@@ -350,13 +336,11 @@ button {
 .btn-primary {
   background: #ffffff;
   color: #08080a;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35), 0 12px 32px -12px rgba(255, 255, 255, 0.38);
 }
 
 .btn-primary:hover {
   background: #ededf2;
   transform: translateY(-2px);
-  box-shadow: 0 2px 0 rgba(255, 255, 255, 0.4), 0 16px 36px -10px rgba(255, 255, 255, 0.45);
 }
 
 .btn-secondary {
@@ -415,14 +399,12 @@ button {
   height: 7px;
   border-radius: 50%;
   background: var(--online);
-  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
   animation: pulse 2.2s infinite;
 }
 
 @keyframes pulse {
-  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); }
-  70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
 .hero h1 {
@@ -432,9 +414,7 @@ button {
   line-height: 1.08;
   max-width: 840px;
   margin: 0 auto 20px;
-  background: linear-gradient(180deg, #ffffff 30%, #a1a1aa 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
+  color: #ffffff;
   color: transparent;
 }
 
@@ -489,7 +469,6 @@ html[dir="rtl"] .hero h1 {
   border-radius: 18px;
   border: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: 0 36px 100px -24px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
   overflow: hidden;
   transition: border-color 0.25s ease;
 }
@@ -979,24 +958,17 @@ html[dir="rtl"] .hero h1 {
   background: var(--surface);
   padding: 26px;
   overflow: hidden;
-  transition: border-color 0.22s ease, transform 0.28s var(--ease-spring), box-shadow 0.28s ease;
+  transition: border-color 0.22s ease, transform 0.28s var(--ease-spring);
 }
 
 .bento-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.09), transparent 65%);
-  opacity: 0;
-  transition: opacity 0.25s ease;
-  pointer-events: none;
+  display: none;
 }
 
 .bento-card:hover::before { opacity: 1; }
 .bento-card:hover {
   border-color: var(--border-bright);
   transform: translateY(-4px);
-  box-shadow: 0 20px 50px -24px rgba(0, 0, 0, 0.85);
 }
 
 .bento-icon {
@@ -1115,7 +1087,7 @@ html[dir="rtl"] .hero h1 {
 .cta-box {
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, var(--surface-2) 0%, var(--surface) 100%);
+  background: var(--surface);
   padding: 56px 32px;
   text-align: center;
 }
@@ -1166,12 +1138,10 @@ html[dir="rtl"] .hero h1 {
   padding: 10px 16px;
   border-radius: 12px;
   border: 1px solid var(--border-bright);
-  background: rgba(22, 22, 27, 0.94);
-  backdrop-filter: blur(12px);
+  background: var(--surface-2);
   color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
   opacity: 0;
   visibility: hidden;
   filter: blur(4px);
@@ -1197,7 +1167,6 @@ html[dir="rtl"] .hero h1 {
   inset: 0;
   z-index: 100;
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1207,8 +1176,7 @@ html[dir="rtl"] .hero h1 {
   pointer-events: none;
   transition:
     opacity 240ms var(--ease-spring),
-    visibility 240ms var(--ease-spring),
-    backdrop-filter 240ms var(--ease-spring);
+    visibility 240ms var(--ease-spring);
 }
 
 .modal-backdrop.open {
@@ -1227,7 +1195,6 @@ html[dir="rtl"] .hero h1 {
   border: 1px solid var(--border-bright);
   background: var(--surface);
   overflow: hidden;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
   opacity: 0;
   filter: blur(5px);
   transform: translateY(18px) scale(0.95);
@@ -1241,8 +1208,6 @@ html[dir="rtl"] .hero h1 {
   opacity: 1;
   filter: blur(0px);
   transform: translateY(0) scale(1);
-}
-  to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .modal-head {
@@ -1365,7 +1330,7 @@ code, pre, .mono {
   right: 0;
   height: 2px;
   z-index: 9998;
-  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+  background: #ffffff;
   transform: scaleX(0);
   transform-origin: left center;
   opacity: 0;
@@ -1501,4 +1466,43 @@ main, .site-footer {
 }
 .page-loader-inner {
   transition: opacity 260ms var(--ease-spring), transform 280ms var(--ease-spring), filter 260ms var(--ease-spring);
+}
+
+/* === Flat Solid Modal Polish (Zero Clipping, Clean Header Spacing) === */
+.modal-card {
+  width: min(580px, calc(100vw - 32px));
+  max-width: 580px;
+  background: var(--surface);
+  border: 1px solid var(--border-bright);
+  border-radius: 14px;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.modal-head strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.modal-body {
+  padding: 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.rn-list li, .rn-p {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.rn-inline-code {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }

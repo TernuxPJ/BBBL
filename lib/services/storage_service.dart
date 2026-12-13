@@ -22,6 +22,7 @@ class StorageService {
   static const String _kSoundEffects = 'bbbl_sound_effects_enabled';
   static const String _kProxySettings = 'bbbl_proxy_settings_v1';
   static const String _kHiddenMessageIds = 'bbbl_hidden_message_ids_v1';
+  static const String _kPendingDeleteIds = 'bbbl_pending_delete_ids_v1';
 
   Future<AppSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -89,5 +90,16 @@ class StorageService {
     // Keep most recent 2000 hidden IDs to prevent unbounded growth
     final list = ids.length > 2000 ? ids.toList().sublist(ids.length - 2000) : ids.toList();
     await prefs.setStringList(_kHiddenMessageIds, list);
+  }
+
+  Future<Set<String>> loadPendingDeleteIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_kPendingDeleteIds) ?? const <String>[]).toSet();
+  }
+
+  Future<void> savePendingDeleteIds(Set<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = ids.length > 500 ? ids.toList().sublist(ids.length - 500) : ids.toList();
+    await prefs.setStringList(_kPendingDeleteIds, list);
   }
 }

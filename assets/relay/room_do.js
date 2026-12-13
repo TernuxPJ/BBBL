@@ -385,8 +385,19 @@ export class BbblRoom extends DurableObject {
       case 'delete_message': {
         if (!meta.userId || !packet.message_id) return;
         const msgId = String(packet.message_id);
-        const rows = this.sql.exec('SELECT sender_id FROM messages WHERE id = ?', msgId).toArray();
-        if (rows.length === 0 || rows[0].sender_id !== meta.userId) return;
+        const rows = this.sql.exec('SELECT sender_id, sender_name FROM messages WHERE id = ?', msgId).toArray();
+        if (rows.length === 0) {
+          this._send(ws, {
+            type: 'message_deleted',
+            message_id: msgId,
+            storage_stats: this._getStorageStats(),
+          });
+          break;
+        }
+        const isOwner =
+          rows[0].sender_id === meta.userId ||
+          (meta.displayName && rows[0].sender_name === meta.displayName);
+        if (!isOwner) return;
 
         this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
         this._broadcast({

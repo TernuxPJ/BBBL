@@ -391,7 +391,7 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
       statusColor = BbblColors.textMuted;
     } else if (check.online) {
       statusText = entry.type == ProxyType.mtproto
-          ? 'online (${check.latencyMs} ms · MTProto)'
+          ? 'online · ${check.latencyMs} ms (TG-only · chat uses Direct/System)'
           : 'online · ${check.latencyMs} ms';
       statusColor = selected ? BbblColors.online : BbblColors.textSecondary;
     } else {
