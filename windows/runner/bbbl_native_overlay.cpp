@@ -10,6 +10,7 @@ namespace {
 constexpr wchar_t kToastClassName[] = L"BbblNativeToastWindowClass";
 constexpr wchar_t kTrayClassName[] = L"BbblNativeTrayPopoverClass";
 constexpr UINT_PTR kToastAnimTimerId = 1001;
+constexpr UINT kMsgDispatchDartAction = WM_APP + 101;
 constexpr DWORD kToastInMs = 220;
 constexpr DWORD kToastHoldMs = 4400;
 constexpr DWORD kToastOutMs = 200;
@@ -94,7 +95,6 @@ bool PointInRect(int x, int y, const RECT& r) {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
-
 bool ContainsRtlChars(const std::wstring& text) {
   for (wchar_t ch : text) {
     if ((ch >= 0x0600 && ch <= 0x06FF) ||
@@ -117,12 +117,20 @@ std::wstring GetExeDirectory() {
   return (pos == std::wstring::npos) ? L"" : full.substr(0, pos);
 }
 
+std::wstring NextCycledStatusLabel(const std::wstring& current) {
+  if (current == L"Online") return L"Busy";
+  if (current == L"Busy") return L"AFK";
+  if (current == L"AFK") return L"Out";
+  return L"Online";
+}
+
 }  // namespace
 
 BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
   Gdiplus::GdiplusStartupInput gdip_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &gdip_input, nullptr);
   LoadBundledFonts();
+  EnsureCachedFonts(GetDpiScale());
 
   RegisterClasses();
 
@@ -174,7 +182,9 @@ BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
 }
 
 BbblNativeOverlay::~BbblNativeOverlay() {
+  pending_actions_.clear();
   if (toast_hwnd_) {
+    KillTimer(toast_hwnd_, kToastAnimTimerId);
     DestroyWindow(toast_hwnd_);
     toast_hwnd_ = nullptr;
   }
@@ -182,6 +192,8 @@ BbblNativeOverlay::~BbblNativeOverlay() {
     DestroyWindow(tray_hwnd_);
     tray_hwnd_ = nullptr;
   }
+  // Release all cached Gdiplus::Font objects BEFORE PrivateFontCollection and GdiplusShutdown
+  fonts_.Reset();
   font_collection_.reset();
   if (gdiplus_token_ != 0) {
     Gdiplus::GdiplusShutdown(gdiplus_token_);
@@ -200,8 +212,12 @@ void BbblNativeOverlay::LoadBundledFonts() {
       L"Geist-SemiBold.ttf",
       L"Geist-Bold.ttf",
       L"Vazirmatn-Regular.ttf",
+      L"Vazirmatn-Medium.ttf",
+      L"Vazirmatn-SemiBold.ttf",
       L"Vazirmatn-Bold.ttf",
       L"GeistMono-Regular.ttf",
+      L"GeistMono-Medium.ttf",
+      L"GeistMono-SemiBold.ttf",
       L"GeistMono-Bold.ttf",
   };
 
@@ -220,31 +236,74 @@ void BbblNativeOverlay::LoadBundledFonts() {
   }
 }
 
-std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeFont(
+std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeFontPx(
     const wchar_t* preferred_family,
+    const wchar_t* secondary_family,
     const wchar_t* fallback_family,
-    float size_pt,
-    INT style) const {
+    float size_px,
+    INT preferred_style,
+    INT fallback_style) const {
   if (font_collection_) {
-    Gdiplus::FontFamily fam(preferred_family, font_collection_.get());
-    if (fam.GetLastStatus() == Gdiplus::Ok) {
-      auto font = std::make_unique<Gdiplus::Font>(&fam, size_pt, style, Gdiplus::UnitPoint);
-      if (font->GetLastStatus() == Gdiplus::Ok) {
-        return font;
+    if (preferred_family != nullptr) {
+      Gdiplus::FontFamily fam(preferred_family, font_collection_.get());
+      if (fam.GetLastStatus() == Gdiplus::Ok) {
+        auto font = std::make_unique<Gdiplus::Font>(&fam, size_px, preferred_style, Gdiplus::UnitPixel);
+        if (font->GetLastStatus() == Gdiplus::Ok) {
+          return font;
+        }
+      }
+    }
+    if (secondary_family != nullptr) {
+      Gdiplus::FontFamily fam2(secondary_family, font_collection_.get());
+      if (fam2.GetLastStatus() == Gdiplus::Ok) {
+        auto font = std::make_unique<Gdiplus::Font>(&fam2, size_px, fallback_style, Gdiplus::UnitPixel);
+        if (font->GetLastStatus() == Gdiplus::Ok) {
+          return font;
+        }
       }
     }
   }
-  return std::make_unique<Gdiplus::Font>(fallback_family, size_pt, style, Gdiplus::UnitPoint);
+  return std::make_unique<Gdiplus::Font>(fallback_family, size_px, fallback_style, Gdiplus::UnitPixel);
 }
 
-std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeTextFont(
-    const std::wstring& text,
-    float size_pt,
-    INT style) const {
-  if (ContainsRtlChars(text)) {
-    return MakeFont(L"Vazirmatn", L"Segoe UI", size_pt, style);
+void BbblNativeOverlay::EnsureCachedFonts(float scale) {
+  if (fonts_.tray_title && std::fabs(fonts_.scale - scale) < 0.01f) {
+    return;
   }
-  return MakeFont(L"Geist", L"Segoe UI", size_pt, style);
+  fonts_.Reset();
+  fonts_.scale = scale;
+
+  // Tray fonts (exact pixel sizes scaled cleanly by DPI)
+  fonts_.tray_title = MakeFontPx(L"Geist", L"Geist SemiBold", L"Segoe UI",
+                                 15.0f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+  fonts_.tray_row = MakeFontPx(L"Geist Medium", L"Geist", L"Segoe UI",
+                               13.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.tray_btn = MakeFontPx(L"Geist SemiBold", L"Geist", L"Segoe UI",
+                               13.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
+  fonts_.tray_sub_en = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
+                                  12.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.tray_sub_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
+                                  12.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.tray_pill = MakeFontPx(L"Geist SemiBold", L"Geist", L"Segoe UI",
+                                11.2f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
+  fonts_.tray_mono = MakeFontPx(L"Geist Mono Medium", L"Geist Mono", L"Consolas",
+                                12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+
+  // Toast fonts
+  fonts_.toast_badge = MakeFontPx(L"Geist", L"Geist SemiBold", L"Segoe UI",
+                                  17.0f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+  fonts_.toast_close = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
+                                  12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.toast_title_en = MakeFontPx(L"Geist SemiBold", L"Geist", L"Segoe UI",
+                                     13.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
+  fonts_.toast_title_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
+                                     13.8f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+  fonts_.toast_time = MakeFontPx(L"Geist Mono", nullptr, L"Consolas",
+                                 11.2f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.toast_body_en = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
+                                    12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.toast_body_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
+                                    12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
 }
 
 void BbblNativeOverlay::RegisterClasses() {
@@ -278,11 +337,45 @@ void BbblNativeOverlay::ApplyRoundedCorners(HWND hwnd) {
   DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
 }
 
-void BbblNativeOverlay::SendActionToDart(const std::string& method, const std::string& action) {
-  if (!channel_) return;
-  flutter::EncodableMap payload;
-  payload[flutter::EncodableValue("action")] = flutter::EncodableValue(action);
-  channel_->InvokeMethod(method, std::make_unique<flutter::EncodableValue>(payload));
+void BbblNativeOverlay::QueueActionToDart(HWND hwnd, const std::string& method, const std::string& action) {
+  if (!channel_ || !hwnd) return;
+  pending_actions_.emplace_back(method, action);
+  PostMessageW(hwnd, kMsgDispatchDartAction, 0, 0);
+}
+
+void BbblNativeOverlay::DrainPendingActions() {
+  if (draining_actions_ || !channel_ || pending_actions_.empty()) return;
+  draining_actions_ = true;
+  while (!pending_actions_.empty()) {
+    std::vector<std::pair<std::string, std::string>> batch;
+    batch.swap(pending_actions_);
+    for (const auto& item : batch) {
+      if (!channel_) break;
+      flutter::EncodableMap payload;
+      payload[flutter::EncodableValue("action")] = flutter::EncodableValue(item.second);
+      channel_->InvokeMethod(item.first, std::make_unique<flutter::EncodableValue>(payload));
+    }
+  }
+  draining_actions_ = false;
+}
+
+void BbblNativeOverlay::ApplyOptimisticTrayAction(const std::string& action) {
+  if (action == "cycle_status") {
+    tray_state_.status_label = NextCycledStatusLabel(tray_state_.status_label);
+    if (tray_hwnd_ && IsWindowVisible(tray_hwnd_)) {
+      InvalidateRect(tray_hwnd_, nullptr, FALSE);
+    }
+  } else if (action == "toggle_game_detect") {
+    tray_state_.auto_game_detect = !tray_state_.auto_game_detect;
+    if (tray_hwnd_ && IsWindowVisible(tray_hwnd_)) {
+      InvalidateRect(tray_hwnd_, nullptr, FALSE);
+    }
+  } else if (action == "toggle_notifications") {
+    tray_state_.notifications_enabled = !tray_state_.notifications_enabled;
+    if (tray_hwnd_ && IsWindowVisible(tray_hwnd_)) {
+      InvalidateRect(tray_hwnd_, nullptr, FALSE);
+    }
+  }
 }
 
 // ============================================================================
@@ -300,9 +393,12 @@ void BbblNativeOverlay::ShowToast(const std::wstring& title,
   toast_closing_ = false;
   toast_close_hovered_ = false;
   toast_hovered_ = false;
+  toast_settled_ = false;
   toast_start_tick_ = GetTickCount();
+  toast_last_bar_paint_ = toast_start_tick_;
 
   const float scale = GetDpiScale();
+  EnsureCachedFonts(scale);
   toast_w_ = S(368, scale);
   toast_h_ = S(98, scale);
 
@@ -363,10 +459,8 @@ void BbblNativeOverlay::TickToastAnimation() {
     if (elapsed >= kToastInMs + kToastHoldMs) {
       toast_closing_ = true;
       toast_close_tick_ = now;
-    } else {
+    } else if (elapsed < kToastInMs) {
       float t = static_cast<float>(elapsed) / static_cast<float>(kToastInMs);
-      if (t > 1.0f) t = 1.0f;
-      // easeOutCubic
       float inv = 1.0f - t;
       float ease = 1.0f - (inv * inv * inv);
       int cur_x = toast_target_x_ + static_cast<int>(std::lround((1.0f - ease) * slide_px));
@@ -375,6 +469,19 @@ void BbblNativeOverlay::TickToastAnimation() {
       SetWindowPos(toast_hwnd_, HWND_TOPMOST, cur_x, toast_target_y_, toast_w_, toast_h_,
                    SWP_NOACTIVATE | SWP_NOSIZE);
       InvalidateRect(toast_hwnd_, nullptr, FALSE);
+    } else {
+      // Snap once to final position & full opacity, then only repaint progress bar at ~30fps
+      if (!toast_settled_) {
+        toast_settled_ = true;
+        SetLayeredWindowAttributes(toast_hwnd_, 0, 255, LWA_ALPHA);
+        SetWindowPos(toast_hwnd_, HWND_TOPMOST, toast_target_x_, toast_target_y_, toast_w_, toast_h_,
+                     SWP_NOACTIVATE | SWP_NOSIZE);
+        InvalidateRect(toast_hwnd_, nullptr, FALSE);
+        toast_last_bar_paint_ = now;
+      } else if (now - toast_last_bar_paint_ >= 33) {
+        toast_last_bar_paint_ = now;
+        InvalidateRect(toast_hwnd_, nullptr, FALSE);
+      }
     }
   } else {
     const DWORD elapsed = now - toast_close_tick_;
@@ -410,6 +517,9 @@ LRESULT CALLBACK BbblNativeOverlay::ToastWndProc(HWND hwnd, UINT msg, WPARAM wp,
 
 LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case kMsgDispatchDartAction:
+      DrainPendingActions();
+      return 0;
     case WM_TIMER:
       if (wp == kToastAnimTimerId) {
         TickToastAnimation();
@@ -425,14 +535,20 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       GetClientRect(hwnd, &rc);
       int w = rc.right - rc.left;
       int h = rc.bottom - rc.top;
-      HDC mem_dc = CreateCompatibleDC(hdc);
-      HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-      HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
-      PaintToast(mem_dc, w, h);
-      BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-      SelectObject(mem_dc, old_bmp);
-      DeleteObject(mem_bmp);
-      DeleteDC(mem_dc);
+      if (w > 0 && h > 0) {
+        HDC mem_dc = CreateCompatibleDC(hdc);
+        if (mem_dc) {
+          HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
+          if (mem_bmp) {
+            HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
+            PaintToast(mem_dc, w, h);
+            BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(mem_bmp);
+          }
+          DeleteDC(mem_dc);
+        }
+      }
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -461,7 +577,7 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         HideToast();
       } else {
         HideToast();
-        SendActionToDart("onToastClicked", "open_app");
+        QueueActionToDart(hwnd, "onToastClicked", "open_app");
       }
       return 0;
     }
@@ -473,9 +589,13 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
 void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
   const float scale = GetDpiScale();
+  EnsureCachedFonts(scale);
+
   Gdiplus::Graphics g(hdc);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+  g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
 
   const Gdiplus::Color bg = toast_hovered_
       ? Gdiplus::Color(255, 24, 24, 29)
@@ -511,8 +631,6 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                 &border,
                 1.0f);
 
-  auto badge_font_ptr = MakeFont(L"Geist", L"Segoe UI", 13.0f, Gdiplus::FontStyleBold);
-  Gdiplus::Font& badge_font = *badge_font_ptr;
   Gdiplus::SolidBrush accent_brush(accent);
   Gdiplus::StringFormat center_fmt;
   center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -521,7 +639,7 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                           static_cast<Gdiplus::REAL>(icon_y),
                           static_cast<Gdiplus::REAL>(icon_sz),
                           static_cast<Gdiplus::REAL>(icon_sz));
-  g.DrawString(toast_is_error_ ? L"!" : L"B", -1, &badge_font, badge_rc, &center_fmt, &accent_brush);
+  g.DrawString(toast_is_error_ ? L"!" : L"B", -1, fonts_.toast_badge.get(), badge_rc, &center_fmt, &accent_brush);
 
   // Close button (top-right)
   int close_sz = S(22, scale);
@@ -536,47 +654,45 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                   static_cast<Gdiplus::REAL>(S(6, scale)),
                   hov);
   }
-  auto close_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& close_font = *close_font_ptr;
   Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 148, 163, 184));
   Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(toast_close_rect_.left),
                           static_cast<Gdiplus::REAL>(toast_close_rect_.top),
                           static_cast<Gdiplus::REAL>(close_sz),
                           static_cast<Gdiplus::REAL>(close_sz));
-  g.DrawString(L"\u2715", -1, &close_font, close_rf, &center_fmt, &muted_brush);
+  g.DrawString(L"\u2715", -1, fonts_.toast_close.get(), close_rf, &center_fmt, &muted_brush);
 
   // Text region
   int text_x = pad + icon_sz + S(12, scale);
   int text_w = w - text_x - pad - close_sz - S(6, scale);
 
   // Title + time
-  auto title_font_ptr = MakeTextFont(toast_title_, 10.5f, Gdiplus::FontStyleBold);
-  Gdiplus::Font& title_font = *title_font_ptr;
+  Gdiplus::Font* title_font = ContainsRtlChars(toast_title_)
+      ? fonts_.toast_title_fa.get()
+      : fonts_.toast_title_en.get();
   Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 243, 246, 252));
   Gdiplus::StringFormat left_trim;
   left_trim.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
   left_trim.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
 
-  int time_w = S(42, scale);
+  int time_w = S(44, scale);
   Gdiplus::RectF title_rc(static_cast<Gdiplus::REAL>(text_x),
                           static_cast<Gdiplus::REAL>(S(14, scale)),
                           static_cast<Gdiplus::REAL>(text_w - time_w),
                           static_cast<Gdiplus::REAL>(S(22, scale)));
-  g.DrawString(toast_title_.c_str(), -1, &title_font, title_rc, &left_trim, &white_brush);
+  g.DrawString(toast_title_.c_str(), -1, title_font, title_rc, &left_trim, &white_brush);
 
-  auto time_font_ptr = MakeFont(L"Geist Mono", L"Consolas", 8.5f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& time_font = *time_font_ptr;
   Gdiplus::StringFormat right_fmt;
   right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
   Gdiplus::RectF time_rc(static_cast<Gdiplus::REAL>(text_x + text_w - time_w),
                          static_cast<Gdiplus::REAL>(S(16, scale)),
                          static_cast<Gdiplus::REAL>(time_w),
                          static_cast<Gdiplus::REAL>(S(18, scale)));
-  g.DrawString(toast_time_.c_str(), -1, &time_font, time_rc, &right_fmt, &muted_brush);
+  g.DrawString(toast_time_.c_str(), -1, fonts_.toast_time.get(), time_rc, &right_fmt, &muted_brush);
 
   // Body (2-line wrapped, supports Persian & English cleanly)
-  auto body_font_ptr = MakeTextFont(toast_body_, 9.5f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& body_font = *body_font_ptr;
+  Gdiplus::Font* body_font = ContainsRtlChars(toast_body_)
+      ? fonts_.toast_body_fa.get()
+      : fonts_.toast_body_en.get();
   Gdiplus::SolidBrush sec_brush(Gdiplus::Color(255, 178, 192, 214));
   Gdiplus::StringFormat body_fmt;
   body_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisWord);
@@ -584,7 +700,7 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                          static_cast<Gdiplus::REAL>(S(38, scale)),
                          static_cast<Gdiplus::REAL>(text_w + close_sz),
                          static_cast<Gdiplus::REAL>(S(44, scale)));
-  g.DrawString(toast_body_.c_str(), -1, &body_font, body_rc, &body_fmt, &sec_brush);
+  g.DrawString(toast_body_.c_str(), -1, body_font, body_rc, &body_fmt, &sec_brush);
 
   // Bottom Telegram-style progress bar
   DWORD elapsed = GetTickCount() - toast_start_tick_;
@@ -608,6 +724,7 @@ void BbblNativeOverlay::ToggleTrayPopover(const TrayState& state) {
   }
 
   const float scale = GetDpiScale();
+  EnsureCachedFonts(scale);
   tray_w_ = S(312, scale);
   tray_h_ = S(418, scale);
 
@@ -645,6 +762,7 @@ void BbblNativeOverlay::ToggleTrayPopover(const TrayState& state) {
 
   tray_opened_tick_ = GetTickCount();
   tray_hovered_action_.clear();
+  tray_pressed_action_.clear();
   BuildTrayHitMap(tray_w_, tray_h_);
 
   SetLayeredWindowAttributes(tray_hwnd_, 0, 255, LWA_ALPHA);
@@ -662,6 +780,11 @@ void BbblNativeOverlay::UpdateTrayPopover(const TrayState& state) {
 
 void BbblNativeOverlay::HideTrayPopover() {
   if (tray_hwnd_ && IsWindowVisible(tray_hwnd_)) {
+    if (GetCapture() == tray_hwnd_) {
+      ReleaseCapture();
+    }
+    tray_hovered_action_.clear();
+    tray_pressed_action_.clear();
     ShowWindow(tray_hwnd_, SW_HIDE);
   }
 }
@@ -712,6 +835,9 @@ LRESULT CALLBACK BbblNativeOverlay::TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, 
 
 LRESULT BbblNativeOverlay::HandleTrayMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case kMsgDispatchDartAction:
+      DrainPendingActions();
+      return 0;
     case WM_ACTIVATE:
       if (LOWORD(wp) == WA_INACTIVE) {
         if (GetTickCount() - tray_opened_tick_ > 260) {
@@ -728,14 +854,20 @@ LRESULT BbblNativeOverlay::HandleTrayMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       GetClientRect(hwnd, &rc);
       int w = rc.right - rc.left;
       int h = rc.bottom - rc.top;
-      HDC mem_dc = CreateCompatibleDC(hdc);
-      HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-      HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
-      PaintTray(mem_dc, w, h);
-      BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-      SelectObject(mem_dc, old_bmp);
-      DeleteObject(mem_bmp);
-      DeleteDC(mem_dc);
+      if (w > 0 && h > 0) {
+        HDC mem_dc = CreateCompatibleDC(hdc);
+        if (mem_dc) {
+          HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
+          if (mem_bmp) {
+            HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
+            PaintTray(mem_dc, w, h);
+            BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+            SelectObject(mem_dc, old_bmp);
+            DeleteObject(mem_bmp);
+          }
+          DeleteDC(mem_dc);
+        }
+      }
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -764,17 +896,56 @@ LRESULT BbblNativeOverlay::HandleTrayMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         InvalidateRect(hwnd, nullptr, FALSE);
       }
       return 0;
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONDOWN: {
+      int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+      int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+      std::string pressed;
+      for (const auto& item : tray_hits_) {
+        if (PointInRect(x, y, item.rect)) {
+          pressed = item.action;
+          break;
+        }
+      }
+      if (!pressed.empty()) {
+        tray_pressed_action_ = pressed;
+        SetCapture(hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    }
+    case WM_CAPTURECHANGED:
+      if (!tray_pressed_action_.empty()) {
+        tray_pressed_action_.clear();
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
     case WM_LBUTTONUP: {
       int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
       int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+      std::string was_pressed = tray_pressed_action_;
+      tray_pressed_action_.clear();
+      if (GetCapture() == hwnd) {
+        ReleaseCapture();
+      }
+      std::string target;
       for (const auto& item : tray_hits_) {
         if (PointInRect(x, y, item.rect)) {
-          if (item.action == "show_app" || item.action == "quit_app") {
-            HideTrayPopover();
-          }
-          SendActionToDart("onTrayAction", item.action);
+          target = item.action;
           break;
         }
+      }
+      if (!target.empty() && (was_pressed.empty() || was_pressed == target)) {
+        // Instant 0ms optimistic visual flip before notifying Dart asynchronously
+        ApplyOptimisticTrayAction(target);
+        if (target == "show_app" || target == "quit_app") {
+          HideTrayPopover();
+        } else {
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        QueueActionToDart(hwnd, "onTrayAction", target);
+      } else {
+        InvalidateRect(hwnd, nullptr, FALSE);
       }
       return 0;
     }
@@ -786,11 +957,14 @@ LRESULT BbblNativeOverlay::HandleTrayMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
 void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   const float scale = GetDpiScale();
+  EnsureCachedFonts(scale);
   const int p = S(12, scale);
 
   Gdiplus::Graphics g(hdc);
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+  g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
 
   const Gdiplus::Color bg(255, 10, 10, 13);
   const Gdiplus::Color card_bg(255, 18, 18, 22);
@@ -808,18 +982,9 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   g.DrawRectangle(&outer_pen, 0.6f, 0.6f, static_cast<Gdiplus::REAL>(w) - 1.2f,
                   static_cast<Gdiplus::REAL>(h) - 1.2f);
 
-  auto bold_font_ptr = MakeFont(L"Geist", L"Segoe UI", 11.0f, Gdiplus::FontStyleBold);
-  Gdiplus::Font& bold_font = *bold_font_ptr;
-  auto med_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.8f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& med_font = *med_font_ptr;
-  auto btn_font_ptr = MakeFont(L"Geist", L"Segoe UI", 9.8f, Gdiplus::FontStyleBold);
-  Gdiplus::Font& btn_font = *btn_font_ptr;
-  auto sub_font_ptr = MakeTextFont(tray_state_.subtitle, 9.0f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& sub_font = *sub_font_ptr;
-  auto pill_font_ptr = MakeFont(L"Geist", L"Segoe UI", 8.5f, Gdiplus::FontStyleBold);
-  Gdiplus::Font& pill_font = *pill_font_ptr;
-  auto mono_font_ptr = MakeFont(L"Geist Mono", L"Consolas", 9.5f, Gdiplus::FontStyleRegular);
-  Gdiplus::Font& mono_font = *mono_font_ptr;
+  Gdiplus::Font* sub_font = ContainsRtlChars(tray_state_.subtitle)
+      ? fonts_.tray_sub_fa.get()
+      : fonts_.tray_sub_en.get();
 
   Gdiplus::SolidBrush white_brush(white);
   Gdiplus::SolidBrush sec_brush(secondary);
@@ -860,10 +1025,10 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                           static_cast<Gdiplus::REAL>(p + S(11, scale)),
                           static_cast<Gdiplus::REAL>(S(120, scale)),
                           static_cast<Gdiplus::REAL>(S(24, scale)));
-  g.DrawString(L"BBBL", -1, &bold_font, title_rc, &left_vcenter, &white_brush);
+  g.DrawString(L"BBBL", -1, fonts_.tray_title.get(), title_rc, &left_vcenter, &white_brush);
 
   // Connected / Offline pill
-  int pill_w = S(78, scale);
+  int pill_w = S(82, scale);
   int pill_h = S(22, scale);
   Gdiplus::Color pill_bg(36, st_col.GetR(), st_col.GetG(), st_col.GetB());
   Gdiplus::Color pill_bd(150, st_col.GetR(), st_col.GetG(), st_col.GetB());
@@ -880,14 +1045,14 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                          static_cast<Gdiplus::REAL>(p + S(12, scale)),
                          static_cast<Gdiplus::REAL>(pill_w),
                          static_cast<Gdiplus::REAL>(pill_h));
-  g.DrawString(tray_state_.connected ? L"Connected" : L"Offline", -1, &pill_font, pill_rc, &center_fmt, &dot_brush);
+  g.DrawString(tray_state_.connected ? L"Connected" : L"Offline", -1, fonts_.tray_pill.get(), pill_rc, &center_fmt, &dot_brush);
 
   // Subtitle
   Gdiplus::RectF sub_rc(static_cast<Gdiplus::REAL>(p + S(14, scale)),
                         static_cast<Gdiplus::REAL>(p + S(38, scale)),
                         static_cast<Gdiplus::REAL>(w - p * 2 - S(28, scale)),
                         static_cast<Gdiplus::REAL>(S(20, scale)));
-  g.DrawString(tray_state_.subtitle.c_str(), -1, &sub_font, sub_rc, &left_vcenter, &sec_brush);
+  g.DrawString(tray_state_.subtitle.c_str(), -1, sub_font, sub_rc, &left_vcenter, &sec_brush);
 
   // Primary action button inside top card
   auto draw_button = [&](const std::string& key,
@@ -897,11 +1062,13 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                          Gdiplus::Color txt) {
     for (const auto& item : tray_hits_) {
       if (item.action != key) continue;
+      bool pressed = (tray_pressed_action_ == key);
       bool hov = (tray_hovered_action_ == key);
-      Gdiplus::Color f = hov ? Gdiplus::Color(255,
-          static_cast<BYTE>(std::min(255, static_cast<int>(fill.GetR()) + 14)),
-          static_cast<BYTE>(std::min(255, static_cast<int>(fill.GetG()) + 16)),
-          static_cast<BYTE>(std::min(255, static_cast<int>(fill.GetB()) + 22))) : fill;
+      int delta = pressed ? -18 : (hov ? 14 : 0);
+      Gdiplus::Color f(255,
+          static_cast<BYTE>(std::clamp(static_cast<int>(fill.GetR()) + delta, 0, 255)),
+          static_cast<BYTE>(std::clamp(static_cast<int>(fill.GetG()) + delta, 0, 255)),
+          static_cast<BYTE>(std::clamp(static_cast<int>(fill.GetB()) + delta, 0, 255)));
       FillRoundRect(g,
                     static_cast<Gdiplus::REAL>(item.rect.left),
                     static_cast<Gdiplus::REAL>(item.rect.top),
@@ -916,7 +1083,7 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                         static_cast<Gdiplus::REAL>(item.rect.top),
                         static_cast<Gdiplus::REAL>(item.rect.right - item.rect.left),
                         static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top));
-      g.DrawString(label, -1, &btn_font, rf, &center_fmt, &tb);
+      g.DrawString(label, -1, fonts_.tray_btn.get(), rf, &center_fmt, &tb);
       break;
     }
   };
@@ -937,20 +1104,25 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   auto draw_toggle_row = [&](const std::string& key, const wchar_t* label, bool on) {
     for (const auto& item : tray_hits_) {
       if (item.action != key) continue;
-      if (tray_hovered_action_ == key) {
+      bool pressed = (tray_pressed_action_ == key);
+      bool hov = (tray_hovered_action_ == key);
+      if (pressed || hov) {
+        Gdiplus::Color rbg = pressed
+            ? Gdiplus::Color(255, 40, 40, 48)
+            : Gdiplus::Color(255, 30, 30, 36);
         FillRoundRect(g,
                       static_cast<Gdiplus::REAL>(item.rect.left),
                       static_cast<Gdiplus::REAL>(item.rect.top),
                       static_cast<Gdiplus::REAL>(item.rect.right - item.rect.left),
                       static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top),
                       static_cast<Gdiplus::REAL>(S(9, scale)),
-                      Gdiplus::Color(255, 30, 30, 36));
+                      rbg);
       }
       Gdiplus::RectF lbl_rc(static_cast<Gdiplus::REAL>(item.rect.left + S(10, scale)),
                             static_cast<Gdiplus::REAL>(item.rect.top),
                             static_cast<Gdiplus::REAL>(S(180, scale)),
                             static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top));
-      g.DrawString(label, -1, &med_font, lbl_rc, &left_vcenter, &white_brush);
+      g.DrawString(label, -1, fonts_.tray_row.get(), lbl_rc, &left_vcenter, &white_brush);
 
       int sw_w = S(36, scale);
       int sw_h = S(20, scale);
@@ -982,9 +1154,12 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                              bool mono) {
     for (const auto& item : tray_hits_) {
       if (item.action != key) continue;
+      bool pressed = (tray_pressed_action_ == key);
       bool hov = (tray_hovered_action_ == key);
-      if (highlighted || hov) {
-        Gdiplus::Color rbg = hov ? Gdiplus::Color(255, 32, 32, 38) : Gdiplus::Color(255, 22, 22, 28);
+      if (highlighted || hov || pressed) {
+        Gdiplus::Color rbg = pressed
+            ? Gdiplus::Color(255, 44, 44, 54)
+            : (hov ? Gdiplus::Color(255, 32, 32, 38) : Gdiplus::Color(255, 22, 22, 28));
         FillRoundRect(g,
                       static_cast<Gdiplus::REAL>(item.rect.left),
                       static_cast<Gdiplus::REAL>(item.rect.top),
@@ -999,14 +1174,16 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
                             static_cast<Gdiplus::REAL>(item.rect.top),
                             static_cast<Gdiplus::REAL>(S(165, scale)),
                             static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top));
-      g.DrawString(label, -1, &med_font, lbl_rc, &left_vcenter, &white_brush);
+      g.DrawString(label, -1, fonts_.tray_row.get(), lbl_rc, &left_vcenter, &white_brush);
 
       if (!right_text.empty()) {
         Gdiplus::RectF val_rc(static_cast<Gdiplus::REAL>(item.rect.left + S(140, scale)),
                               static_cast<Gdiplus::REAL>(item.rect.top),
                               static_cast<Gdiplus::REAL>((item.rect.right - item.rect.left) - S(150, scale)),
                               static_cast<Gdiplus::REAL>(item.rect.bottom - item.rect.top));
-        g.DrawString(right_text.c_str(), -1, mono ? &mono_font : &med_font, val_rc, &right_vcenter, &cyan_brush);
+        g.DrawString(right_text.c_str(), -1,
+                     mono ? fonts_.tray_mono.get() : fonts_.tray_row.get(),
+                     val_rc, &right_vcenter, &cyan_brush);
       }
       break;
     }

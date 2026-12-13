@@ -84,6 +84,7 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   bool _closeDialogOpen = false;
   bool _isQuitting = false;
   int? _lastNativeToastId;
+  String _lastTraySignature = '';
 
   @override
   void initState() {
@@ -120,22 +121,23 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
             }
             break;
           case 'toggle_game_detect':
-            await c.updateSettings(
-              c.settings.copyWith(autoGameDetect: !c.settings.autoGameDetect),
-            );
-            _syncNativeTrayState();
-            break;
-          case 'toggle_notifications':
-            await c.updateSettings(
-              c.settings.copyWith(
-                notificationsEnabled: !c.settings.notificationsEnabled,
+            unawaited(
+              c.updateSettings(
+                c.settings.copyWith(autoGameDetect: !c.settings.autoGameDetect),
               ),
             );
-            _syncNativeTrayState();
+            break;
+          case 'toggle_notifications':
+            unawaited(
+              c.updateSettings(
+                c.settings.copyWith(
+                  notificationsEnabled: !c.settings.notificationsEnabled,
+                ),
+              ),
+            );
             break;
           case 'cycle_status':
             _cycleStatus();
-            _syncNativeTrayState();
             break;
           case 'copy_room':
             await Clipboard.setData(ClipboardData(text: c.settings.roomCode));
@@ -222,15 +224,26 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     return 'Room ${c.settings.roomCode} · Waiting';
   }
 
-  void _syncNativeTrayState() {
+  void _syncNativeTrayState({bool force = false}) {
     final c = widget.controller;
+    final connected = c.connectionState == WsConnectionState.connected;
+    final subtitle = _traySubtitle();
+    final statusLabel = c.selfPresence.status.label;
+    final roomCode = c.settings.roomCode;
+    final autoGameDetect = c.settings.autoGameDetect;
+    final notificationsEnabled = c.settings.notificationsEnabled;
+
+    final sig = '$connected|$subtitle|$statusLabel|$roomCode|$autoGameDetect|$notificationsEnabled';
+    if (!force && sig == _lastTraySignature) return;
+    _lastTraySignature = sig;
+
     NativeOverlayService.updateTrayPopover(
-      connected: c.connectionState == WsConnectionState.connected,
-      subtitle: _traySubtitle(),
-      statusLabel: c.selfPresence.status.label,
-      roomCode: c.settings.roomCode,
-      autoGameDetect: c.settings.autoGameDetect,
-      notificationsEnabled: c.settings.notificationsEnabled,
+      connected: connected,
+      subtitle: subtitle,
+      statusLabel: statusLabel,
+      roomCode: roomCode,
+      autoGameDetect: autoGameDetect,
+      notificationsEnabled: notificationsEnabled,
     );
   }
 

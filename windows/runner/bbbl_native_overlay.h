@@ -13,6 +13,7 @@ using std::max;
 #include <flutter/method_channel.h>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 /// Independent native Win32 floating windows for:
@@ -48,17 +49,57 @@ class BbblNativeOverlay {
     RECT rect;
   };
 
+  struct CachedFonts {
+    float scale = 0.0f;
+    // Tray fonts
+    std::unique_ptr<Gdiplus::Font> tray_title;       // Geist Bold / SemiBold
+    std::unique_ptr<Gdiplus::Font> tray_row;         // Geist Medium
+    std::unique_ptr<Gdiplus::Font> tray_btn;         // Geist SemiBold
+    std::unique_ptr<Gdiplus::Font> tray_sub_en;      // Geist Regular
+    std::unique_ptr<Gdiplus::Font> tray_sub_fa;      // Vazirmatn Regular
+    std::unique_ptr<Gdiplus::Font> tray_pill;        // Geist SemiBold
+    std::unique_ptr<Gdiplus::Font> tray_mono;        // Geist Mono Regular
+    // Toast fonts
+    std::unique_ptr<Gdiplus::Font> toast_badge;      // Geist Bold
+    std::unique_ptr<Gdiplus::Font> toast_close;      // Geist Regular
+    std::unique_ptr<Gdiplus::Font> toast_title_en;   // Geist SemiBold
+    std::unique_ptr<Gdiplus::Font> toast_title_fa;   // Vazirmatn Bold
+    std::unique_ptr<Gdiplus::Font> toast_time;       // Geist Mono Regular
+    std::unique_ptr<Gdiplus::Font> toast_body_en;    // Geist Regular
+    std::unique_ptr<Gdiplus::Font> toast_body_fa;    // Vazirmatn Regular
+
+    void Reset() {
+      tray_title.reset();
+      tray_row.reset();
+      tray_btn.reset();
+      tray_sub_en.reset();
+      tray_sub_fa.reset();
+      tray_pill.reset();
+      tray_mono.reset();
+      toast_badge.reset();
+      toast_close.reset();
+      toast_title_en.reset();
+      toast_title_fa.reset();
+      toast_time.reset();
+      toast_body_en.reset();
+      toast_body_fa.reset();
+      scale = 0.0f;
+    }
+  };
+
   void RegisterClasses();
   void LoadBundledFonts();
-  std::unique_ptr<Gdiplus::Font> MakeFont(const wchar_t* preferred_family,
-                                          const wchar_t* fallback_family,
-                                          float size_pt,
-                                          INT style) const;
-  std::unique_ptr<Gdiplus::Font> MakeTextFont(const std::wstring& text,
-                                              float size_pt,
-                                              INT style) const;
+  void EnsureCachedFonts(float scale);
+  std::unique_ptr<Gdiplus::Font> MakeFontPx(const wchar_t* preferred_family,
+                                            const wchar_t* secondary_family,
+                                            const wchar_t* fallback_family,
+                                            float size_px,
+                                            INT preferred_style,
+                                            INT fallback_style) const;
   void ApplyRoundedCorners(HWND hwnd);
-  void SendActionToDart(const std::string& method, const std::string& action);
+  void QueueActionToDart(HWND hwnd, const std::string& method, const std::string& action);
+  void DrainPendingActions();
+  void ApplyOptimisticTrayAction(const std::string& action);
 
   // Toast window
   static LRESULT CALLBACK ToastWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -75,6 +116,9 @@ class BbblNativeOverlay {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   ULONG_PTR gdiplus_token_ = 0;
   std::unique_ptr<Gdiplus::PrivateFontCollection> font_collection_;
+  CachedFonts fonts_;
+  std::vector<std::pair<std::string, std::string>> pending_actions_;
+  bool draining_actions_ = false;
 
   // Toast state
   HWND toast_hwnd_ = nullptr;
@@ -85,8 +129,10 @@ class BbblNativeOverlay {
   bool toast_closing_ = false;
   bool toast_close_hovered_ = false;
   bool toast_hovered_ = false;
+  bool toast_settled_ = false;
   DWORD toast_start_tick_ = 0;
   DWORD toast_close_tick_ = 0;
+  DWORD toast_last_bar_paint_ = 0;
   int toast_target_x_ = 0;
   int toast_target_y_ = 0;
   int toast_w_ = 368;
@@ -100,6 +146,7 @@ class BbblNativeOverlay {
   int tray_w_ = 312;
   int tray_h_ = 418;
   std::string tray_hovered_action_;
+  std::string tray_pressed_action_;
   std::vector<HitItem> tray_hits_;
 };
 

@@ -730,6 +730,37 @@ class AppController extends ChangeNotifier {
     if (status != PresenceStatus.gaming) _inAutoGame = false;
     if (status != PresenceStatus.idle) _inAutoIdle = false;
 
+    // Optimistically update local self presence immediately (0ms UI & tray feedback)
+    final nowUtc = DateTime.now().toUtc();
+    final idx = _peers.indexWhere((p) => p.userId == _settings.userId);
+    if (idx >= 0) {
+      _peers[idx] = _peers[idx].copyWith(
+        status: status,
+        location: location,
+        customNote: customNote,
+        avatarData: _settings.avatarData,
+        returnAt: returnAt,
+        clearReturnAt: returnAt == null,
+        lastSeen: nowUtc,
+        updatedViaVoice: updatedViaVoice,
+      );
+    } else if (_settings.userId.isNotEmpty) {
+      _peers.add(
+        UserPresence(
+          userId: _settings.userId,
+          displayName: _settings.displayName,
+          status: status,
+          location: location,
+          customNote: customNote,
+          avatarData: _settings.avatarData,
+          returnAt: returnAt,
+          lastSeen: nowUtc,
+          updatedViaVoice: updatedViaVoice,
+        ),
+      );
+    }
+    notifyListeners();
+
     _ws.updatePresence(
       status: status,
       location: location,
