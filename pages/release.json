@@ -1,0 +1,7 @@
+{
+  "tag": "v1.0.4",
+  "assetName": "BBBL-Setup-x64.exe",
+  "size": 0,
+  "url": "./downloads/BBBL-Setup-x64.exe",
+  "body": "BBBL Desktop for Windows 10/11 (x64)\n- Full offline Inter, Vazirmatn & JetBrainsMono fonts\n- Complete offline Apple Emoji set in messages & reactions\n- Telegram-style SOCKS5 / HTTP / MTProto proxy manager\n- Voice messages, live game presence & 1-click private Cloudflare relay"
+}

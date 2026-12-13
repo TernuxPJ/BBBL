@@ -1,9 +1,17 @@
 (() => {
   'use strict';
 
+  // Zero stale cache: clear any old CacheStorage & unregister Service Workers
+  if ('caches' in window) {
+    caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
+  }
+
   const FALLBACK_VERSION = 'v1.0.4';
-  const REPO_API = 'https://api.github.com/repos/TernuxPJ/BBBL/releases/latest';
-  const RELEASES_URL = 'https://github.com/TernuxPJ/BBBL/releases/latest';
+  const RELEASE_MANIFEST_URL = `./release.json?v=${Date.now()}`;
+  const DEFAULT_DOWNLOAD_URL = './downloads/BBBL-Setup-x64.exe';
 
   const i18n = {
     en: {
@@ -17,7 +25,7 @@
       hero_sub: 'Fast monochrome desktop chat with voice messages, Apple emojis, live game presence, Telegram-style proxy support, and a 1-click private relay you own completely.',
       hero_dl: 'Download for Windows',
       hero_releases: 'All Releases',
-      hero_free: '100% Free · Live from GitHub Releases',
+      hero_free: '100% Free · Official Windows Release',
       hero_changelog: 'Release Notes',
       tab_chat: 'Chat',
       tab_proxy: 'Proxy',
@@ -52,7 +60,7 @@
       setup_title: 'Live in under 60 seconds',
       setup_desc: 'No accounts, no phone numbers, and no command-line setup required.',
       s1_t: 'Install BBBL',
-      s1_d: 'Download the Windows x64 installer from GitHub Releases and launch BBBL. Offline English & Persian fonts are built right in.',
+      s1_d: 'Download the Windows x64 installer directly from bbbl.ir and launch BBBL. Offline English & Persian fonts are built right in.',
       s2_t: 'Deploy Your Relay',
       s2_d: 'Open Settings → Cloudflare Relay, paste an "Edit Cloudflare Workers" API token, and click Deploy Relay Now. Update anytime with 1 click.',
       s3_t: 'Share Your Room Code',
@@ -101,7 +109,7 @@
       hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، اموجی‌های اپل، نمایش زنده بازی‌ها، پروکسی تلگرامی (SOCKS5 / HTTP / MTProto) و راه‌اندازی سرور شخصی با یک کلیک.',
       hero_dl: 'دانلود نسخه ویندوز',
       hero_releases: 'همه نسخه‌ها',
-      hero_free: '۱۰۰٪ رایگان · دانلود مستقیم از ریلیز گیت‌هاب',
+      hero_free: '۱۰۰٪ رایگان · نسخه رسمی ویندوز',
       hero_changelog: 'تغییرات نسخه',
       tab_chat: 'چت زنده',
       tab_proxy: 'پروکسی',
@@ -136,7 +144,7 @@
       setup_title: 'کمتر از ۶۰ ثانیه آماده استفاده',
       setup_desc: 'بدون نیاز به شماره موبایل، ثبت‌نام یا اجرای دستورهای پیچیده.',
       s1_t: 'نصب BBBL',
-      s1_d: 'نصاب ۶۴ بیتی ویندوز را از ریلیز گیت‌هاب دانلود و اجرا کنید. فونت‌های فارسی و انگلیسی به‌صورت آفلاین داخل برنامه هستند.',
+      s1_d: 'نصاب ۶۴ بیتی ویندوز را مستقیم از bbbl.ir دانلود و اجرا کنید. فونت‌های فارسی و انگلیسی به‌صورت آفلاین داخل برنامه هستند.',
       s2_t: 'دیپلوی سرور شخصی',
       s2_d: 'در بخش Settings ← Cloudflare Relay توکن API را وارد کنید و روی Deploy Relay Now بزنید.',
       s3_t: 'اشتراک‌گذاری کد اتاق',
@@ -185,7 +193,7 @@
     partnerTyping: false,
     release: {
       tag: FALLBACK_VERSION,
-      url: RELEASES_URL,
+      url: DEFAULT_DOWNLOAD_URL,
       assetName: 'Setup-x64.exe',
       body: '• Pure Monochrome Black & White desktop UI\n• Full Apple Emojis in chat, reactions & picker\n• Voice messages (record & inline playback)\n• Telegram-style SOCKS5 / HTTP / MTProto proxy support\n• Smooth bottom-anchored chat scrolling\n• 1-Click Cloudflare Relay Deploy & Redeploy',
     },
@@ -408,38 +416,50 @@
 
   function applyReleaseInfo() {
     const { tag, url, assetName, body } = state.release;
-    $('nav-version').textContent = tag;
-    $('release-meta').textContent = `${tag} · ${assetName}`;
+    const navVer = $('nav-version');
+    if (navVer) navVer.textContent = tag;
+    const relMeta = $('release-meta');
+    if (relMeta) relMeta.textContent = `${tag} · ${assetName}`;
     ['nav-download', 'hero-download', 'bottom-download'].forEach((id) => {
       const el = $(id);
-      if (el) el.href = url;
+      if (el) {
+        const sep = url.includes('?') ? '&' : '?';
+        el.href = `${url}${sep}v=${encodeURIComponent(tag)}`;
+        el.setAttribute('download', '');
+      }
     });
-    $('modal-title').textContent = `BBBL ${tag}`;
-    $('modal-body').textContent = body;
+    const modalTitle = $('modal-title');
+    if (modalTitle) modalTitle.textContent = `BBBL ${tag}`;
+    const modalBody = $('modal-body');
+    if (modalBody) modalBody.textContent = body;
   }
 
   async function fetchLatestRelease() {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
-      const res = await fetch(REPO_API, {
-        headers: { Accept: 'application/vnd.github+json' },
+      const res = await fetch(`./release.json?v=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
         signal: ctrl.signal,
       });
       if (!res.ok) return;
       const data = await res.json();
-      const tag = data.tag_name || FALLBACK_VERSION;
-      const exe = (data.assets || []).find((a) => /\.exe$/i.test(a.name));
-      const sizeMb = exe && exe.size ? `${(exe.size / (1024 * 1024)).toFixed(1)} MB` : '';
+      const tag = data.tag || FALLBACK_VERSION;
+      const sizeMb = data.size ? `${(data.size / (1024 * 1024)).toFixed(1)} MB` : '';
+      const rawName = data.assetName || 'BBBL-Setup-x64.exe';
       state.release = {
         tag,
-        url: exe ? exe.browser_download_url : (data.html_url || RELEASES_URL),
-        assetName: exe ? (sizeMb ? `${exe.name} (${sizeMb})` : exe.name) : 'Setup-x64.exe',
+        url: data.url || DEFAULT_DOWNLOAD_URL,
+        assetName: sizeMb ? `${rawName} (${sizeMb})` : rawName,
         body: (data.body || '').trim() || state.release.body,
       };
       applyReleaseInfo();
     } catch (_) {
-      // Keep fallback cleanly
+      // Keep clean built-in fallback
     } finally {
       clearTimeout(timer);
     }
