@@ -41,15 +41,15 @@ flutter:
     - assets/relay/
     - assets/sounds/
   fonts:
-    - family: Inter
+    - family: Geist
       fonts:
-        - asset: assets/fonts/Inter-Regular.ttf
+        - asset: assets/fonts/Geist-Regular.ttf
           weight: 400
-        - asset: assets/fonts/Inter-Medium.ttf
+        - asset: assets/fonts/Geist-Medium.ttf
           weight: 500
-        - asset: assets/fonts/Inter-SemiBold.ttf
+        - asset: assets/fonts/Geist-SemiBold.ttf
           weight: 600
-        - asset: assets/fonts/Inter-Bold.ttf
+        - asset: assets/fonts/Geist-Bold.ttf
           weight: 700
     - family: Vazirmatn
       fonts:
@@ -61,11 +61,13 @@ flutter:
           weight: 600
         - asset: assets/fonts/Vazirmatn-Bold.ttf
           weight: 700
-    - family: JetBrainsMono
+    - family: GeistMono
       fonts:
-        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+        - asset: assets/fonts/GeistMono-Regular.ttf
           weight: 400
-        - asset: assets/fonts/JetBrainsMono-Medium.ttf
+        - asset: assets/fonts/GeistMono-Medium.ttf
           weight: 500
-        - asset: assets/fonts/JetBrainsMono-Bold.ttf
+        - asset: assets/fonts/GeistMono-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/GeistMono-SemiBold.ttf
           weight: 700

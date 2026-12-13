@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../core/app_controller.dart';
 import '../../core/constants/app_version.dart';
+import '../proxy/cf_ip_scanner_dialog.dart';
 import '../proxy/proxy_settings_dialog.dart';
 import '../../core/theme/bbbl_theme.dart';
 import '../../core/utils/image_compressor.dart';
@@ -455,7 +456,10 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
           ),
         ],
         const SizedBox(height: 12),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             OutlinedButton.icon(
               onPressed: () async {
@@ -467,15 +471,24 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                 if (mounted) setState(() {});
               },
               icon: const BbblIcon('shield', size: 15, color: BbblColors.textPrimary),
-              label: const Text('Proxy Settings (SOCKS5 / HTTP / MTProto)'),
+              label: const Text('Proxy Settings (CF IP / SOCKS5 / HTTP)'),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Route: ${ProxyService.describeRoute(widget.controller.settings.proxySettings)}',
-                overflow: TextOverflow.ellipsis,
-                style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
-              ),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await showBbblAnimatedDialog<bool>(
+                  context: context,
+                  barrierLabel: 'Cloudflare Clean IP Scanner',
+                  builder: (_) => CfIpScannerDialog(controller: widget.controller),
+                );
+                if (mounted) setState(() {});
+              },
+              icon: const Icon(Icons.radar, size: 15, color: BbblColors.textPrimary),
+              label: const Text('IP Scanner'),
+            ),
+            Text(
+              'Route: ${ProxyService.describeRoute(widget.controller.settings.proxySettings)}',
+              overflow: TextOverflow.ellipsis,
+              style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
             ),
           ],
         ),

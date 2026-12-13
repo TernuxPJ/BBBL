@@ -22,7 +22,7 @@ enum ProxyMode {
 }
 
 enum ProxyType {
-  mtproto('mtproto', 'MTPROTO'),
+  cfCleanIp('cf_ip', 'CF IP'),
   socks5('socks5', 'SOCKS5'),
   http('http', 'HTTP'),
   web('web', 'WEB');
@@ -31,19 +31,29 @@ enum ProxyType {
   final String wire;
   final String label;
 
-  static ProxyType fromWire(String? raw) {
+  static ProxyType? fromWireOrNull(String? raw) {
     switch ((raw ?? '').toLowerCase()) {
       case 'mtproto':
-        return ProxyType.mtproto;
+        // Legacy MTProto entries are no longer supported (cannot tunnel WSS).
+        return null;
+      case 'cf_ip':
+      case 'cfip':
+      case 'cloudflare':
+        return ProxyType.cfCleanIp;
       case 'http':
       case 'https':
         return ProxyType.http;
       case 'web':
         return ProxyType.web;
+      case 'socks5':
+      case 'socks':
       default:
         return ProxyType.socks5;
     }
   }
+
+  static ProxyType fromWire(String? raw) =>
+      fromWireOrNull(raw) ?? ProxyType.socks5;
 }
 
 class ProxyEntry {
@@ -54,7 +64,7 @@ class ProxyEntry {
     required this.port,
     this.username = '',
     this.password = '',
-    this.secret = '',
+    this.note = '',
   });
 
   final String id;
@@ -63,13 +73,12 @@ class ProxyEntry {
   final int port;
   final String username;
   final String password;
-  final String secret;
+  final String note;
 
   String get address => '$host:$port';
   String get typeLabel => type.label;
 
-  bool get supportsWssTunnel =>
-      type == ProxyType.socks5 || type == ProxyType.http || type == ProxyType.web;
+  bool get supportsWssTunnel => true;
 
   ProxyEntry copyWith({
     String? id,
@@ -78,7 +87,7 @@ class ProxyEntry {
     int? port,
     String? username,
     String? password,
-    String? secret,
+    String? note,
   }) {
     return ProxyEntry(
       id: id ?? this.id,
@@ -87,7 +96,7 @@ class ProxyEntry {
       port: port ?? this.port,
       username: username ?? this.username,
       password: password ?? this.password,
-      secret: secret ?? this.secret,
+      note: note ?? this.note,
     );
   }
 
@@ -98,33 +107,53 @@ class ProxyEntry {
         'port': port,
         'username': username,
         'password': password,
-        'secret': secret,
+        if (note.isNotEmpty) 'note': note,
       };
 
-  factory ProxyEntry.fromJson(Map<String, dynamic> json) {
+  static ProxyEntry? fromJsonOrNull(Map<String, dynamic> json) {
+    final type = ProxyType.fromWireOrNull(json['type']?.toString());
+    if (type == null) return null;
+    final host = (json['host'] ?? '').toString().trim();
+    if (host.isEmpty) return null;
+    final defaultPort = type == ProxyType.cfCleanIp ? 443 : 1080;
+    final port = (json['port'] is num)
+        ? (json['port'] as num).toInt()
+        : (int.tryParse((json['port'] ?? '').toString()) ?? defaultPort);
     return ProxyEntry(
       id: (json['id'] ?? const Uuid().v4()).toString(),
-      type: ProxyType.fromWire(json['type']?.toString()),
-      host: (json['host'] ?? '').toString().trim(),
-      port: (json['port'] is num)
-          ? (json['port'] as num).toInt()
-          : (int.tryParse((json['port'] ?? '').toString()) ?? 1080),
+      type: type,
+      host: host,
+      port: port,
       username: (json['username'] ?? '').toString(),
       password: (json['password'] ?? '').toString(),
-      secret: (json['secret'] ?? '').toString(),
+      note: (json['note'] ?? '').toString(),
     );
+  }
+
+  factory ProxyEntry.fromJson(Map<String, dynamic> json) {
+    return fromJsonOrNull(json) ??
+        ProxyEntry(
+          id: const Uuid().v4(),
+          type: ProxyType.socks5,
+          host: (json['host'] ?? '').toString().trim(),
+          port: 1080,
+        );
   }
 
   String toShareLink() {
     switch (type) {
-      case ProxyType.mtproto:
-        return 'https://t.me/proxy?server=${Uri.encodeComponent(host)}&port=$port&secret=${Uri.encodeComponent(secret)}';
+      case ProxyType.cfCleanIp:
+        return 'cf://$host:$port';
       case ProxyType.socks5:
         final buf = StringBuffer(
           'https://t.me/socks?server=${Uri.encodeComponent(host)}&port=$port',
         );
-        if (username.isNotEmpty) buf.write('&user=${Uri.encodeComponent(username)}');
-        if (password.isNotEmpty) buf.write('&pass=${Uri.encodeComponent(password)}');
+        if (username.isNotEmpty) {
+          buf.write('&user=${Uri.encodeComponent(username)}');
+        }
+        if (password.isNotEmpty) {
+          buf.write('&pass=${Uri.encodeComponent(password)}');
+        }
         return buf.toString();
       case ProxyType.http:
       case ProxyType.web:
@@ -135,39 +164,54 @@ class ProxyEntry {
     }
   }
 
-  /// Parses `tg://proxy?...`, `https://t.me/proxy?...`, `tg://socks?...`,
+  /// Parses `cf://ip:port`, `tg://socks?...`, `https://t.me/socks?...`,
   /// `socks5://user:pass@host:port`, `http://user:pass@host:port`, or `host:port`.
   static ProxyEntry? tryParseLink(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final uri = Uri.tryParse(trimmed);
-    if (uri != null && (uri.scheme == 'tg' || uri.host.endsWith('t.me') || uri.host.endsWith('telegram.me'))) {
-      final server = (uri.queryParameters['server'] ?? '').trim();
-      final port = int.tryParse((uri.queryParameters['port'] ?? '').trim());
-      if (server.isEmpty || port == null || port <= 0 || port > 65535) return null;
-      final isSocks = uri.host == 'socks' || uri.path.contains('socks');
-      if (isSocks) {
-        return ProxyEntry(
-          id: const Uuid().v4(),
-          type: ProxyType.socks5,
-          host: server,
-          port: port,
-          username: uri.queryParameters['user'] ?? '',
-          password: uri.queryParameters['pass'] ?? '',
-        );
-      }
+
+    if (uri != null && (uri.scheme == 'cf' || uri.scheme == 'cfip')) {
+      if (uri.host.isEmpty) return null;
+      final port = uri.hasPort ? uri.port : 443;
+      if (port <= 0 || port > 65535) return null;
       return ProxyEntry(
         id: const Uuid().v4(),
-        type: ProxyType.mtproto,
-        host: server,
+        type: ProxyType.cfCleanIp,
+        host: uri.host,
         port: port,
-        secret: uri.queryParameters['secret'] ?? '',
       );
     }
 
-    if (uri != null && (uri.scheme == 'socks5' || uri.scheme == 'socks' || uri.scheme == 'http' || uri.scheme == 'https')) {
+    if (uri != null &&
+        (uri.scheme == 'tg' ||
+            uri.host.endsWith('t.me') ||
+            uri.host.endsWith('telegram.me'))) {
+      final isSocks = uri.host == 'socks' || uri.path.contains('socks');
+      if (!isSocks) return null;
+      final server = (uri.queryParameters['server'] ?? '').trim();
+      final port = int.tryParse((uri.queryParameters['port'] ?? '').trim());
+      if (server.isEmpty || port == null || port <= 0 || port > 65535) {
+        return null;
+      }
+      return ProxyEntry(
+        id: const Uuid().v4(),
+        type: ProxyType.socks5,
+        host: server,
+        port: port,
+        username: uri.queryParameters['user'] ?? '',
+        password: uri.queryParameters['pass'] ?? '',
+      );
+    }
+
+    if (uri != null &&
+        (uri.scheme == 'socks5' ||
+            uri.scheme == 'socks' ||
+            uri.scheme == 'http' ||
+            uri.scheme == 'https')) {
       if (uri.host.isEmpty) return null;
-      final port = uri.hasPort ? uri.port : (uri.scheme.startsWith('socks') ? 1080 : 8080);
+      final port =
+          uri.hasPort ? uri.port : (uri.scheme.startsWith('socks') ? 1080 : 8080);
       var user = '';
       var pass = '';
       if (uri.userInfo.isNotEmpty) {
@@ -246,7 +290,8 @@ class ProxySettings {
       tryIpv6: tryIpv6 ?? this.tryIpv6,
       mode: mode ?? this.mode,
       autoSwitch: autoSwitch ?? this.autoSwitch,
-      activeProxyId: clearActiveProxyId ? null : (activeProxyId ?? this.activeProxyId),
+      activeProxyId:
+          clearActiveProxyId ? null : (activeProxyId ?? this.activeProxyId),
       proxies: proxies ?? this.proxies,
     );
   }
@@ -269,14 +314,22 @@ class ProxySettings {
       final listRaw = (map['proxies'] as List<dynamic>?) ?? const [];
       final proxies = listRaw
           .whereType<Map<String, dynamic>>()
-          .map(ProxyEntry.fromJson)
-          .where((p) => p.host.isNotEmpty)
+          .map(ProxyEntry.fromJsonOrNull)
+          .whereType<ProxyEntry>()
           .toList();
+      var mode = ProxyMode.fromWire(map['mode']?.toString());
+      var activeId = map['active_proxy_id']?.toString();
+      if (activeId != null && !proxies.any((p) => p.id == activeId)) {
+        activeId = proxies.isNotEmpty ? proxies.first.id : null;
+      }
+      if (mode == ProxyMode.custom && proxies.isEmpty) {
+        mode = ProxyMode.disabled;
+      }
       return ProxySettings(
         tryIpv6: map['try_ipv6'] == true,
-        mode: ProxyMode.fromWire(map['mode']?.toString()),
+        mode: mode,
         autoSwitch: map['auto_switch'] != false,
-        activeProxyId: map['active_proxy_id']?.toString(),
+        activeProxyId: activeId,
         proxies: proxies,
       );
     } catch (_) {

@@ -48,7 +48,7 @@
       f1_d: 'Enforced directly on your private relay server. Any third connection is automatically rejected so your room stays strictly between two people.',
       f2_t: 'Voice Messages',
       f2_d: 'Record and send crisp voice notes straight from the chat bar with inline playback, duration tracking, and instant microphone selection.',
-      f3_t: 'SOCKS5, HTTP & MTProto Proxy',
+      f3_t: 'Cloudflare IP Scanner & Proxy',
       f3_d: 'Telegram-inspired proxy settings with custom server lists, live ping checks, system proxy mode, and auto-switch when direct connections are blocked.',
       f4_t: 'Apple Emojis & Full Controls',
       f4_d: 'Complete offline Apple emoji set in messages & reactions, plus reply, edit, 1-way & 2-way delete, pin, photo lightbox, search, and chat export.',
@@ -86,7 +86,7 @@
         },
         {
           q: 'What if direct WebSocket connections are restricted on my network?',
-          a: 'Open Proxy Settings inside BBBL to add SOCKS5, HTTP, or MTProto proxies, run live latency checks, or enable auto-switch failover so your chat stays connected.',
+          a: 'Open Proxy & Clean IP inside BBBL to scan unblocked Cloudflare Clean IPs with real TLS verification, add SOCKS5 or HTTP proxies, or enable auto-switch failover so your chat stays connected.',
         },
         {
           q: 'Does BBBL support Persian (Farsi) and Apple Emojis?',
@@ -106,7 +106,7 @@
       nav_download: 'دانلود',
       hero_badge: 'ویندوز ۱۰ و ۱۱ (۶۴ بیتی) · اتاق اختصاصی دقیقاً برای دو نفر',
       hero_title: 'یک فضای کاملاً خصوصی، فقط برای دو نفر.',
-      hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، اموجی‌های اپل، نمایش زنده بازی‌ها، پروکسی تلگرامی (SOCKS5 / HTTP / MTProto) و راه‌اندازی سرور شخصی با یک کلیک.',
+      hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، اموجی‌های اپل، نمایش زنده بازی‌ها، اسکنر آی‌پی تمیز کلودفلر و پروکسی (CF IP / SOCKS5 / HTTP) و راه‌اندازی سرور شخصی با یک کلیک.',
       hero_dl: 'دانلود نسخه ویندوز',
       hero_releases: 'همه نسخه‌ها',
       hero_free: '۱۰۰٪ رایگان · دانلود مستقیم از ریلیز گیت‌هاب',
@@ -132,7 +132,7 @@
       f1_d: 'محدودیت دو نفر مستقیماً روی سرور شخصی شما اعمال می‌شود و هر اتصال سومی به‌صورت خودکار رد می‌شود.',
       f2_t: 'ارسال و پخش ویس‌مسیج',
       f2_d: 'ضبط و ارسال سریع پیام صوتی مستقیم از نوار چت با پخش داخلی، نمایش زمان و انتخاب میکروفون ویندوز.',
-      f3_t: 'پروکسی SOCKS5، HTTP و MTProto',
+      f3_t: 'اسکنر آی‌پی تمیز کلودفلر و پروکسی',
       f3_d: 'تنظیمات پروکسی به سبک تلگرام با لیست پروکسی دلخواه، تست پینگ زنده، پروکسی سیستم و سوییچ خودکار در صورت محدودیت شبکه.',
       f4_t: 'اموجی‌های اپل و امکانات کامل',
       f4_d: 'پکیج کامل اموجی‌های اپل در متن و ری‌اکشن‌ها به همراه ریپلای، ویرایش، حذف یک‌طرفه و دوطرفه، پین، زوم عکس، جستجو و دانلود پیام‌ها.',
@@ -170,7 +170,7 @@
         },
         {
           q: 'اگر اتصال مستقیم روی اینترنت محدود یا فیلتر باشد چه کار کنم؟',
-          a: 'در بخش Proxy Settings می‌توانید پروکسی‌های SOCKS5، HTTP یا MTProto اضافه کنید، پینگ زنده بگیرید و سوییچ خودکار را فعال کنید.',
+          a: 'در بخش Proxy & Clean IP می‌توانید با اسکنر داخلی آی‌پی تمیز کلودفلر پیدا کنید یا پروکسی‌های SOCKS5 و HTTP اضافه کرده و سوییچ خودکار را فعال کنید.',
         },
         {
           q: 'آیا فارسی و اموجی‌های اپل را کامل پشتیبانی می‌کند؟',
@@ -195,7 +195,7 @@
       tag: FALLBACK_VERSION,
       url: RELEASES_URL,
       assetName: 'Setup-x64.exe',
-      body: '• Pure Monochrome Black & White desktop UI\n• Full Apple Emojis in chat, reactions & picker\n• Voice messages (record & inline playback)\n• Telegram-style SOCKS5 / HTTP / MTProto proxy support\n• Smooth bottom-anchored chat scrolling\n• 1-Click Cloudflare Relay Deploy & Redeploy',
+      body: '• Pure Monochrome Black & White desktop UI\n• Full Apple Emojis in chat, reactions & picker\n• Voice messages (record & inline playback)\n• Built-in Cloudflare Clean IP Scanner & SOCKS5 / HTTP proxy support\n• Smooth bottom-anchored chat scrolling\n• 1-Click Cloudflare Relay Deploy & Redeploy',
     },
     messages: [
       { id: 'm1', sender: 'peer', type: 'text', text: 'سلام! اومدی بازی کنیم؟ 🎮', time: '22:14', reactions: ['🔥'] },
@@ -206,7 +206,7 @@
       { id: 'socks5', type: 'SOCKS5', addr: '127.0.0.1:10808', ping: '48ms' },
       { id: 'http', type: 'HTTP', addr: '127.0.0.1:10809', ping: '62ms' },
       { id: 'direct', type: 'DIRECT', addr: 'Direct WSS Tunnel', ping: '84ms' },
-      { id: 'mtproto', type: 'MTPROTO', addr: 'proxy.bbbl.ir:443', ping: '71ms' },
+      { id: 'cf_ip', type: 'CF IP', addr: '104.18.21.42:443', ping: '71ms' },
     ],
   };
 

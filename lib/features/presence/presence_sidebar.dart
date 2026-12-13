@@ -595,7 +595,9 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
           Row(
             children: [
               Text(
-                friend.location,
+                friend.isOnline
+                    ? friend.location
+                    : (friend.location.toLowerCase() == 'in game' ? 'Offline' : friend.location),
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
@@ -611,7 +613,8 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
               ),
             ],
           ),
-          if (friend.customNote.isNotEmpty) ...[
+          if (friend.customNote.isNotEmpty &&
+              (friend.isOnline || !friend.customNote.toLowerCase().startsWith('playing '))) ...[
             const SizedBox(height: 7),
             Container(
               width: double.infinity,

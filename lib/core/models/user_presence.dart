@@ -48,12 +48,38 @@ class UserPresence {
   bool get isOnline => status != PresenceStatus.offline;
 
   factory UserPresence.fromJson(Map<String, dynamic> json) {
+    var status = PresenceStatus.fromWire(json['status']?.toString());
+    var location = (json['location'] ?? 'At Desk').toString().trim();
+    var customNote = (json['custom_note'] ?? '').toString().trim();
+
+    final noteLower = customNote.toLowerCase();
+    final isFalsePositiveGame = noteLower.contains('last man standing');
+    if (isFalsePositiveGame) {
+      customNote = '';
+      if (location.toLowerCase() == 'in game') {
+        location = 'At Desk';
+      }
+      if (status == PresenceStatus.gaming) {
+        status = PresenceStatus.online;
+      }
+    }
+
+    // An offline peer can never be actively "In Game" or "Playing ...".
+    if (status == PresenceStatus.offline) {
+      if (location.toLowerCase() == 'in game' || location.isEmpty) {
+        location = 'Offline';
+      }
+      if (noteLower.startsWith('playing ') || isFalsePositiveGame) {
+        customNote = '';
+      }
+    }
+
     return UserPresence(
       userId: (json['user_id'] ?? '').toString(),
       displayName: (json['display_name'] ?? 'Friend').toString(),
-      status: PresenceStatus.fromWire(json['status']?.toString()),
-      location: (json['location'] ?? 'At Desk').toString(),
-      customNote: (json['custom_note'] ?? '').toString(),
+      status: status,
+      location: location.isEmpty ? 'At Desk' : location,
+      customNote: customNote,
       avatarData: json['avatar_data'] is String && (json['avatar_data'] as String).isNotEmpty
           ? json['avatar_data'] as String
           : null,

@@ -77,7 +77,7 @@ export class BbblRoom extends DurableObject {
     // Scrub legacy false-positive Intel LMS.exe -> "Playing Last Man Standing" presence rows
     try {
       this.sql.exec(
-        "UPDATE peers SET location = 'At Desk', custom_note = '', status = CASE WHEN status = 'gaming' THEN 'online' ELSE status END WHERE LOWER(custom_note) LIKE '%last man standing%'"
+        "UPDATE peers SET location = 'At Desk', custom_note = '', status = CASE WHEN status = 'gaming' THEN 'online' ELSE status END WHERE LOWER(custom_note) LIKE '%last man standing%' OR (status = 'offline' AND (LOWER(location) = 'in game' OR LOWER(custom_note) LIKE 'playing %'))"
       );
     } catch (_) {}
   }
@@ -616,9 +616,14 @@ export class BbblRoom extends DurableObject {
         if (existingRows.length === 0) return;
         const cur = existingRows[0];
 
-        const status = String(packet.status || cur.status || 'online');
-        const location = String(packet.location ?? cur.location ?? 'At Desk');
-        const customNote = String(packet.custom_note ?? cur.custom_note ?? '');
+        let status = String(packet.status || cur.status || 'online');
+        let location = String(packet.location ?? cur.location ?? 'At Desk');
+        let customNote = String(packet.custom_note ?? cur.custom_note ?? '');
+        if (customNote.toLowerCase().includes('last man standing')) {
+          customNote = '';
+          if (location.toLowerCase() === 'in game') location = 'At Desk';
+          if (status === 'gaming') status = 'online';
+        }
         const avatarData = packet.avatar_data !== undefined ? packet.avatar_data : cur.avatar_data;
         const returnAt = packet.return_at !== undefined ? packet.return_at : cur.return_at;
         const viaVoice = packet.updated_via_voice ? 1 : 0;
@@ -773,7 +778,11 @@ export class BbblRoom extends DurableObject {
     if (remainingForUser.length > 0) return;
 
     const nowIso = new Date().toISOString();
-    this.sql.exec('UPDATE peers SET status = ?, last_seen = ? WHERE user_id = ?', 'offline', nowIso, meta.userId);
+    this.sql.exec(
+      "UPDATE peers SET status = 'offline', last_seen = ?, location = CASE WHEN LOWER(location) = 'in game' THEN 'At Desk' ELSE location END, custom_note = CASE WHEN LOWER(custom_note) LIKE 'playing %' OR LOWER(custom_note) LIKE '%last man standing%' THEN '' ELSE custom_note END WHERE user_id = ?",
+      nowIso,
+      meta.userId
+    );
     const peer = this._getAllPeers().find((p) => p.user_id === meta.userId);
     if (peer) {
       this._broadcast({ type: 'presence_changed', presence: peer, storage_stats: this._getStorageStats() }, ws);

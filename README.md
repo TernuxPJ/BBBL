@@ -9,14 +9,14 @@
 <h1 align="center">BBBL</h1>
 
 <p align="center">
-  <strong>Private, real-time 2-person Windows desktop messenger with voice messages, live presence, Telegram-style proxy support (SOCKS5 / HTTP / MTProto), native game detection, and a SQLite Cloudflare Durable Objects relay — built 100% in pure Flutter (Dart).</strong>
+  <strong>Private, real-time 2-person Windows desktop messenger with voice messages, live presence, built-in Cloudflare Clean IP Scanner & proxy support (CF IP / SOCKS5 / HTTP), native game detection, and a SQLite Cloudflare Durable Objects relay — built 100% in pure Flutter (Dart).</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-111114?style=flat-square&labelColor=08080A" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Client-100%25%20Pure%20Flutter%20(Dart)-18181D?style=flat-square&labelColor=08080A" alt="Flutter Dart" />
   <img src="https://img.shields.io/badge/Relay-Cloudflare%20Durable%20Objects%20SQLite-18181D?style=flat-square&labelColor=08080A" alt="Cloudflare SQLite DO" />
-  <img src="https://img.shields.io/badge/Proxy-SOCKS5%20%7C%20HTTP%20%7C%20MTProto-18181D?style=flat-square&labelColor=08080A" alt="Proxy Support" />
+  <img src="https://img.shields.io/badge/Proxy-CF%20Clean%20IP%20%7C%20SOCKS5%20%7C%20HTTP-18181D?style=flat-square&labelColor=08080A" alt="Proxy Support" />
   <img src="https://img.shields.io/badge/Room%20Limit-Strict%202%20People-22C55E?style=flat-square&labelColor=08080A" alt="Strict 2-Person Limit" />
   <img src="https://img.shields.io/badge/Languages-English%20%2B%20%D9%81%D8%A7%D8%B1%D8%B3%DB%8C-FAFAFA?style=flat-square&labelColor=08080A" alt="Bilingual EN/FA" />
 </p>
@@ -34,7 +34,7 @@
 | **Pure Monochrome Desktop UI** | Discord-inspired Black & White interface with zero gradients, instant button response, custom frameless titlebar, and native Win32 system tray popover & optional desktop toast overlay. |
 | **Voice Messages (Record & Play)** | Hold or tap to record voice notes directly in chat using native Win32 audio capture, with inline playback controls, duration tracking, and microphone selection/permission checks. |
 | **Full Messenger Controls** | Reply to messages, edit sent messages, **1-way (Delete for Me) & 2-way (Delete for Everyone)** deletion, pin/unpin messages, quick emoji reactions, copy, search, photo sharing with lightbox zoom, and message download/export. |
-| **Telegram-Style Proxy Engine** | Built-in **SOCKS5**, **HTTP CONNECT**, and **MTProto** proxy manager with custom proxy list, live ping/status checks, system proxy mode, IPv6 toggle, and automatic failover when direct `wss://` connections are restricted. |
+| **Cloudflare Clean IP Scanner & Proxy Engine** | Built-in multi-threaded **Cloudflare Clean IP Scanner** (real TCP + TLS SNI + HTTP verification across all 14 official Cloudflare IPv4 ranges) plus **SOCKS5** & **HTTP CONNECT** proxy manager, live ping checks, system proxy mode, IPv6 toggle, and automatic failover. |
 | **Strict 2-Person Private Rooms** | Server-side enforcement in `BbblRoom` Durable Object (`room_full` packet + WebSocket close code `4003` for any 3rd unique `user_id`). |
 | **1-Click Deploy & Redeploy Worker** | Paste a Cloudflare API Token in **Settings -> Cloudflare Relay** to auto-detect Account ID & `workers.dev` subdomain, deploy or **Redeploy / Update Worker** in one click, and run live proxy-aware HTTP + WebSocket RTT health checks. |
 | **Live SQLite Storage Meter** | Real-time `ctx.storage.sql.databaseSize` telemetry vs. the 5 GB free-tier quota, message/photo counts, and confirmation-gated **Clear Room History** (`DELETE` + `VACUUM`). |

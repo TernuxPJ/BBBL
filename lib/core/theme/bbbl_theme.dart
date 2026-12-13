@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/user_presence.dart';
 
 /// BBBL Pure Monochrome Black & White design system.
-/// Zero gradients, zero splash latency, 100% locally bundled fonts (Inter, Vazirmatn, JetBrainsMono).
+/// Zero gradients, zero splash latency, 100% locally bundled fonts (Geist, Vazirmatn, GeistMono).
 class BbblColors {
   BbblColors._();
 
@@ -83,9 +83,9 @@ Future<T?> showBbblAnimatedDialog<T>({
 class BbblTheme {
   BbblTheme._();
 
-  static const String fontSans = 'Inter';
+  static const String fontSans = 'Geist';
   static const String fontPersian = 'Vazirmatn';
-  static const String fontMono = 'JetBrainsMono';
+  static const String fontMono = 'GeistMono';
 
   static const List<String> fontFallback = <String>[
     fontPersian,
@@ -143,16 +143,16 @@ class BbblTheme {
     );
 
     final textTheme = TextTheme(
-      displayLarge: baseText.copyWith(fontSize: 32, fontWeight: FontWeight.w700),
-      displayMedium: baseText.copyWith(fontSize: 26, fontWeight: FontWeight.w700),
-      displaySmall: baseText.copyWith(fontSize: 22, fontWeight: FontWeight.w700),
-      headlineMedium: baseText.copyWith(fontSize: 18, fontWeight: FontWeight.w700),
-      headlineSmall: baseText.copyWith(fontSize: 16, fontWeight: FontWeight.w700),
-      titleLarge: baseText.copyWith(fontSize: 16, fontWeight: FontWeight.w600),
-      titleMedium: baseText.copyWith(fontSize: 14, fontWeight: FontWeight.w600),
-      titleSmall: baseText.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
-      bodyLarge: baseText.copyWith(fontSize: 14, fontWeight: FontWeight.w400),
-      bodyMedium: baseText.copyWith(fontSize: 13, fontWeight: FontWeight.w400),
+      displayLarge: baseText.copyWith(fontSize: 32, fontWeight: FontWeight.w700, letterSpacing: -0.6),
+      displayMedium: baseText.copyWith(fontSize: 26, fontWeight: FontWeight.w700, letterSpacing: -0.45),
+      displaySmall: baseText.copyWith(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.35),
+      headlineMedium: baseText.copyWith(fontSize: 18, fontWeight: FontWeight.w700, letterSpacing: -0.25),
+      headlineSmall: baseText.copyWith(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2),
+      titleLarge: baseText.copyWith(fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2),
+      titleMedium: baseText.copyWith(fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: -0.1),
+      titleSmall: baseText.copyWith(fontSize: 13, fontWeight: FontWeight.w600, letterSpacing: -0.1),
+      bodyLarge: baseText.copyWith(fontSize: 14, fontWeight: FontWeight.w400, height: 1.42),
+      bodyMedium: baseText.copyWith(fontSize: 13, fontWeight: FontWeight.w400, height: 1.4),
       bodySmall: baseText.copyWith(
         fontSize: 12,
         fontWeight: FontWeight.w400,

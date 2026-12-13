@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import '../core/models/proxy_config.dart';
+import 'cf_ip_scanner_service.dart';
 
 class ProxyCheckResult {
   const ProxyCheckResult({
@@ -29,9 +30,9 @@ class ProxyHttpResponse {
   final String routeLabel;
 }
 
-/// Pure Dart native proxy tunnel & latency engine for BBBL.
+/// Pure Dart native proxy tunnel, Cloudflare Clean IP SNI router & latency engine for BBBL.
 /// Uses [RawSocket] + [RawSecureSocket.secure] with subscription handoff so
-/// upgrading a tunneled SOCKS5/HTTP socket to TLS + WebSocket never cancels
+/// upgrading a tunneled SOCKS5/HTTP/CF-IP socket to TLS + WebSocket never cancels
 /// or prematurely terminates the underlying TCP connection.
 class ProxyService {
   ProxyService._();
@@ -57,7 +58,7 @@ class ProxyService {
       try {
         return await WebSocket.connect(uri.toString())
             .timeout(const Duration(seconds: 12));
-      } catch (directErr) {
+      } catch (_) {
         // If direct TLS/WSS is interrupted (e.g. DPI/SNI reset) and Windows has a
         // system proxy active (v2rayN, Clash, OryvexVPN, Nekoray), retry via it.
         final sysProxy = await _detectSystemProxy();
@@ -85,41 +86,28 @@ class ProxyService {
           .timeout(const Duration(seconds: 12));
     }
 
-    // Custom proxy mode
+    // Custom proxy / CF Clean IP mode
     final candidates = _buildCandidates(settings);
     if (candidates.isEmpty) {
       return WebSocket.connect(uri.toString())
           .timeout(const Duration(seconds: 12));
     }
 
-    final wssCandidates = candidates.where((p) => p.supportsWssTunnel).toList();
-    final hasOnlyNonWss = wssCandidates.isEmpty;
-
-    // If user selected an MTProto proxy, also look for any SOCKS5/HTTP proxy in the list.
-    if (hasOnlyNonWss) {
-      for (final p in settings.proxies) {
-        if (p.supportsWssTunnel) wssCandidates.add(p);
-      }
-    }
-
     Object? lastError;
-    for (final proxy in wssCandidates) {
+    for (final proxy in candidates) {
       try {
         final ws = await _connectWebSocketViaProxy(uri, proxy);
         onProxySelected?.call(proxy);
         return ws;
       } catch (e) {
         lastError = e;
-        if (!settings.autoSwitch && !hasOnlyNonWss) rethrow;
+        if (!settings.autoSwitch) rethrow;
       }
     }
 
-    // MTProto proxies only forward Telegram DC traffic (cannot tunnel arbitrary WSS).
-    // Instead of trapping BBBL in an infinite Reconnecting loop, seamlessly bridge
-    // via Windows System Proxy (if active) or Direct WSS.
-    if (hasOnlyNonWss || settings.autoSwitch) {
+    if (settings.autoSwitch) {
       final sysProxy = await _detectSystemProxy();
-      if (sysProxy != null && sysProxy.supportsWssTunnel) {
+      if (sysProxy != null) {
         try {
           final ws = await _connectWebSocketViaProxy(uri, sysProxy);
           onProxySelected?.call(sysProxy);
@@ -140,7 +128,7 @@ class ProxyService {
   }
 
   /// Performs an HTTP/HTTPS GET request routed through [ProxySettings]
-  /// (Direct, Windows System Proxy, HTTP/WEB CONNECT, or SOCKS5).
+  /// (Direct, Windows System Proxy, Cloudflare Clean IP, HTTP/WEB CONNECT, or SOCKS5).
   static Future<ProxyHttpResponse> httpGet(
     Uri uri,
     ProxySettings settings, {
@@ -150,7 +138,7 @@ class ProxyService {
     if (settings.mode == ProxyMode.disabled) {
       try {
         return await _directHttpGet(uri, headers: headers, timeout: timeout);
-      } catch (directErr) {
+      } catch (_) {
         final sysProxy = await _detectSystemProxy();
         if (sysProxy != null) {
           try {
@@ -184,16 +172,8 @@ class ProxyService {
       return _directHttpGet(uri, headers: headers, timeout: timeout);
     }
 
-    final wssCandidates = candidates.where((p) => p.supportsWssTunnel).toList();
-    final hasOnlyNonWss = wssCandidates.isEmpty;
-    if (hasOnlyNonWss) {
-      for (final p in settings.proxies) {
-        if (p.supportsWssTunnel) wssCandidates.add(p);
-      }
-    }
-
     Object? lastError;
-    for (final proxy in wssCandidates) {
+    for (final proxy in candidates) {
       try {
         return await _httpGetViaProxy(
           uri,
@@ -203,13 +183,13 @@ class ProxyService {
         );
       } catch (e) {
         lastError = e;
-        if (!settings.autoSwitch && !hasOnlyNonWss) rethrow;
+        if (!settings.autoSwitch) rethrow;
       }
     }
 
-    if (hasOnlyNonWss || settings.autoSwitch) {
+    if (settings.autoSwitch) {
       final sysProxy = await _detectSystemProxy();
-      if (sysProxy != null && sysProxy.supportsWssTunnel) {
+      if (sysProxy != null) {
         try {
           return await _httpGetViaProxy(
             uri,
@@ -245,14 +225,45 @@ class ProxyService {
     return candidates;
   }
 
-  /// Checks live proxy reachability & handshake latency (ms).
-  /// Resolves IPv4 first to avoid Windows dual-stack stalls, enforces a hard
-  /// timeout so the UI never hangs on "checking...", and falls back to an
-  /// active Windows System Proxy for MTProto/TCP reachability if direct TCP is blocked.
-  static Future<ProxyCheckResult> checkProxy(ProxyEntry proxy) async {
+  /// Checks live proxy / Cloudflare Clean IP reachability & handshake latency (ms).
+  /// For [ProxyType.cfCleanIp], performs a real TCP + TLS SNI + HTTP probe so DPI
+  /// blocks are accurately detected.
+  static Future<ProxyCheckResult> checkProxy(
+    ProxyEntry proxy, {
+    String? relayUrl,
+  }) async {
     final host = proxy.host.trim();
     if (host.isEmpty || proxy.port <= 0 || proxy.port > 65535) {
       return const ProxyCheckResult(online: false, detail: 'invalid address');
+    }
+
+    if (proxy.type == ProxyType.cfCleanIp) {
+      try {
+        final hasRelay = (relayUrl ?? '').trim().isNotEmpty;
+        final sniHost = CfIpScannerService.resolveTargetHost(relayUrl);
+        final res = await CfIpScannerService.probeSingleIp(
+          ip: host,
+          port: proxy.port,
+          sniHost: sniHost,
+          isBbblRelayHost: hasRelay,
+          timeoutMs: 4500,
+          maxLatencyMs: 4500,
+        ).timeout(const Duration(seconds: 6));
+        if (res == null) {
+          return const ProxyCheckResult(
+            online: false,
+            detail: 'blocked / TLS failed',
+          );
+        }
+        final detail = res.colo.isNotEmpty ? 'clean · ${res.colo}' : 'clean';
+        return ProxyCheckResult(
+          online: true,
+          latencyMs: res.latencyMs,
+          detail: detail,
+        );
+      } catch (_) {
+        return const ProxyCheckResult(online: false, detail: 'timed out');
+      }
     }
 
     try {
@@ -310,46 +321,9 @@ class ProxyService {
       return ProxyCheckResult(
         online: true,
         latencyMs: ms,
-        detail: proxy.type == ProxyType.mtproto ? 'MTProto reachable' : 'online',
+        detail: 'online',
       );
     } catch (_) {
-      // If direct TCP failed for MTProto (e.g. local VPN/system proxy required),
-      // try probing reachability through the active Windows system proxy.
-      if (proxy.type == ProxyType.mtproto) {
-        final sysProxy = await _detectSystemProxy();
-        if (sysProxy != null &&
-            !(sysProxy.host == host && sysProxy.port == proxy.port)) {
-          final sw2 = Stopwatch()..start();
-          RawSocket? tunSock;
-          StreamSubscription<RawSocketEvent>? tunSub;
-          try {
-            final res = await _openTunneledRawSocket(
-              proxy: sysProxy,
-              targetHost: host,
-              targetPort: proxy.port,
-              isSecure: false,
-              timeout: const Duration(seconds: 4),
-            ).timeout(const Duration(seconds: 4));
-            tunSock = res.socket;
-            tunSub = res.reader.subscription;
-            sw2.stop();
-            return ProxyCheckResult(
-              online: true,
-              latencyMs: sw2.elapsedMilliseconds.clamp(1, 9999),
-              detail: 'MTProto reachable',
-            );
-          } catch (_) {
-            // Fall through to unavailable
-          } finally {
-            try {
-              await tunSub?.cancel();
-            } catch (_) {}
-            try {
-              tunSock?.close();
-            } catch (_) {}
-          }
-        }
-      }
       return const ProxyCheckResult(online: false, detail: 'unavailable');
     } finally {
       try {
@@ -368,7 +342,7 @@ class ProxyService {
     ProxyEntry? p;
     if (settings.mode == ProxyMode.custom) {
       p = settings.activeProxy;
-      if (p == null || !p.supportsWssTunnel) {
+      if (p == null || (p.type != ProxyType.http && p.type != ProxyType.web)) {
         p = await _detectSystemProxy();
       }
     } else {
@@ -475,9 +449,9 @@ class ProxyService {
     return null;
   }
 
-  /// Opens a raw TCP tunnel through [proxy] to [targetHost]:[targetPort] and
-  /// optionally upgrades it to TLS via [RawSecureSocket.secure] with proper
-  /// subscription handoff (never closing the socket!).
+  /// Opens a raw TCP connection via [proxy] (Cloudflare Clean IP, SOCKS5, or HTTP CONNECT)
+  /// to [targetHost]:[targetPort] and optionally upgrades it to TLS via [RawSecureSocket.secure]
+  /// with proper subscription handoff (never closing the socket!).
   static Future<({RawSocket socket, _RawSocketReader reader})> _openTunneledRawSocket({
     required ProxyEntry proxy,
     required String targetHost,
@@ -485,11 +459,34 @@ class ProxyService {
     required bool isSecure,
     Duration timeout = const Duration(seconds: 12),
   }) async {
+    final targetAddr = InternetAddress.tryParse(proxy.host) ?? proxy.host;
     final rawSocket = await RawSocket.connect(
-      proxy.host,
+      targetAddr,
       proxy.port,
       timeout: timeout,
     );
+
+    // Direct Cloudflare Clean IP route: connect TCP to Clean IP:port, then
+    // upgrade straight to TLS using the real BBBL Relay hostname as SNI.
+    if (proxy.type == ProxyType.cfCleanIp) {
+      try {
+        if (!isSecure) {
+          return (socket: rawSocket, reader: _RawSocketReader(rawSocket));
+        }
+        final secureRaw = await RawSecureSocket.secure(
+          rawSocket,
+          host: targetHost,
+        ).timeout(timeout);
+        final secureReader = _RawSocketReader(secureRaw);
+        return (socket: secureRaw, reader: secureReader);
+      } catch (_) {
+        try {
+          rawSocket.close();
+        } catch (_) {}
+        rethrow;
+      }
+    }
+
     final reader = _RawSocketReader(rawSocket);
     try {
       if (proxy.type == ProxyType.socks5) {

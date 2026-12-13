@@ -5,10 +5,11 @@ import '../../core/app_controller.dart';
 import '../../core/models/proxy_config.dart';
 import '../../core/theme/bbbl_theme.dart';
 import '../../services/proxy_service.dart';
+import 'cf_ip_scanner_dialog.dart';
 
-/// Telegram Desktop-inspired Proxy Settings dialog in pure Black & White monochrome.
+/// Pure Black & White monochrome Proxy & Cloudflare Clean IP Settings dialog.
 /// Supports IPv6 toggle, Disable / System / Custom proxy modes, Auto-switch failover,
-/// live ping/status checking, tg:// & socks5:// link import, and Add/Edit/Delete proxies.
+/// built-in Cloudflare Clean IP Scanner, live ping/TLS checking, and Add/Edit/Delete proxies.
 class ProxySettingsDialog extends StatefulWidget {
   const ProxySettingsDialog({
     super.key,
@@ -56,7 +57,10 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
     ProxyCheckResult res =
         const ProxyCheckResult(online: false, detail: 'unavailable');
     try {
-      res = await ProxyService.checkProxy(entry).timeout(
+      res = await ProxyService.checkProxy(
+        entry,
+        relayUrl: widget.controller.settings.relayUrl,
+      ).timeout(
         const Duration(seconds: 7),
         onTimeout: () =>
             const ProxyCheckResult(online: false, detail: 'timed out'),
@@ -73,6 +77,21 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
     }
   }
 
+  Future<void> _openIpScanner() async {
+    final applied = await showBbblAnimatedDialog<bool>(
+      context: context,
+      barrierLabel: 'Cloudflare Clean IP Scanner',
+      builder: (_) => CfIpScannerDialog(controller: widget.controller),
+    );
+    if (!mounted) return;
+    setState(() {
+      _draft = widget.controller.settings.proxySettings;
+    });
+    if (applied == true) {
+      _checkAllProxies();
+    }
+  }
+
   Future<void> _pasteProxyFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = data?.text ?? '';
@@ -80,7 +99,8 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
     if (parsed == null) {
       widget.controller.showToast(
         title: 'Invalid Proxy Link',
-        message: 'Copy a tg://proxy, t.me/socks, socks5://, or http:// link first.',
+        message:
+            'Copy a cf://ip:port, socks5://, t.me/socks, or http:// link first.',
         isError: true,
       );
       return;
@@ -146,8 +166,8 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
         side: const BorderSide(color: BbblColors.border),
       ),
       child: SizedBox(
-        width: 410,
-        height: 580,
+        width: 440,
+        height: 600,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -157,7 +177,7 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
               child: Row(
                 children: [
                   const Text(
-                    'Proxy settings',
+                    'Proxy & Clean IP',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
@@ -165,10 +185,32 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                     ),
                   ),
                   const Spacer(),
+                  OutlinedButton.icon(
+                    onPressed: _openIpScanner,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.radar, size: 15),
+                    label: const Text(
+                      'IP Scanner',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
                   PopupMenuButton<String>(
                     tooltip: 'More options',
-                    icon: const Icon(Icons.more_vert, size: 19, color: BbblColors.textSecondary),
+                    icon: const Icon(
+                      Icons.more_vert,
+                      size: 19,
+                      color: BbblColors.textSecondary,
+                    ),
                     onSelected: (val) {
+                      if (val == 'scan') _openIpScanner();
                       if (val == 'check_all') _checkAllProxies();
                       if (val == 'paste') _pasteProxyFromClipboard();
                       if (val == 'clear') {
@@ -180,16 +222,29 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                       }
                     },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'paste', child: Text('Paste proxy link')),
-                      PopupMenuItem(value: 'check_all', child: Text('Check all proxies')),
-                      PopupMenuItem(value: 'clear', child: Text('Remove all proxies')),
+                      PopupMenuItem(
+                        value: 'scan',
+                        child: Text('Cloudflare IP Scanner'),
+                      ),
+                      PopupMenuItem(
+                        value: 'paste',
+                        child: Text('Paste proxy link'),
+                      ),
+                      PopupMenuItem(
+                        value: 'check_all',
+                        child: Text('Check all proxies'),
+                      ),
+                      PopupMenuItem(
+                        value: 'clear',
+                        child: Text('Remove all proxies'),
+                      ),
                     ],
                   ),
                 ],
               ),
             ),
 
-            // Top toggles & radio modes (exact Telegram layout)
+            // Top toggles & radio modes
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Column(
@@ -197,27 +252,34 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                   _checkRow(
                     label: 'Try connecting through IPv6',
                     value: _draft.tryIpv6,
-                    onChanged: (v) => _saveDraft(_draft.copyWith(tryIpv6: v), reconnect: false),
+                    onChanged: (v) =>
+                        _saveDraft(_draft.copyWith(tryIpv6: v), reconnect: false),
                   ),
                   _radioRow(
-                    label: 'Disable proxy',
+                    label: 'Disable proxy (Direct)',
                     selected: _draft.mode == ProxyMode.disabled,
-                    onTap: () => _saveDraft(_draft.copyWith(mode: ProxyMode.disabled)),
+                    onTap: () =>
+                        _saveDraft(_draft.copyWith(mode: ProxyMode.disabled)),
                   ),
                   _radioRow(
                     label: 'Use system proxy settings',
                     selected: _draft.mode == ProxyMode.system,
-                    onTap: () => _saveDraft(_draft.copyWith(mode: ProxyMode.system)),
+                    onTap: () =>
+                        _saveDraft(_draft.copyWith(mode: ProxyMode.system)),
                   ),
                   _radioRow(
-                    label: 'Use custom proxy',
+                    label: 'Use custom proxy / Cloudflare Clean IP',
                     selected: _draft.mode == ProxyMode.custom,
-                    onTap: () => _saveDraft(_draft.copyWith(mode: ProxyMode.custom)),
+                    onTap: () =>
+                        _saveDraft(_draft.copyWith(mode: ProxyMode.custom)),
                   ),
                   _checkRow(
-                    label: 'Auto-switch proxies',
+                    label: 'Auto-switch proxies on failure',
                     value: _draft.autoSwitch,
-                    onChanged: (v) => _saveDraft(_draft.copyWith(autoSwitch: v), reconnect: false),
+                    onChanged: (v) => _saveDraft(
+                      _draft.copyWith(autoSwitch: v),
+                      reconnect: false,
+                    ),
                   ),
                 ],
               ),
@@ -235,7 +297,7 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                 ),
               ),
               child: const Text(
-                'Proxy servers help BBBL connect to your Cloudflare WSS relay if WebSockets are restricted in your region. SOCKS5 & HTTP tunnel WSS natively.',
+                'Use IP Scanner to find unblocked Cloudflare edge IPs (no VPN needed), or add a SOCKS5 / HTTP proxy to tunnel BBBL WebSockets natively.',
                 style: TextStyle(
                   fontSize: 12,
                   color: BbblColors.textMuted,
@@ -254,7 +316,7 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             const Text(
-                              'No proxies added yet',
+                              'No proxies or Clean IPs yet',
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w600,
@@ -263,14 +325,28 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
                             ),
                             const SizedBox(height: 6),
                             const Text(
-                              'Add a SOCKS5, HTTP, WEB, or MTPROTO proxy or paste a tg:// link.',
+                              'Run the Cloudflare Clean IP Scanner to auto-find fast unblocked IPs, or add a SOCKS5 / HTTP proxy.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12, color: BbblColors.textMuted),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: BbblColors.textMuted,
+                              ),
                             ),
-                            const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: _pasteProxyFromClipboard,
-                              child: const Text('Paste proxy link'),
+                            const SizedBox(height: 14),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ElevatedButton.icon(
+                                  onPressed: _openIpScanner,
+                                  icon: const Icon(Icons.radar, size: 15),
+                                  label: const Text('Scan Clean IPs'),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton(
+                                  onPressed: _pasteProxyFromClipboard,
+                                  child: const Text('Paste link'),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -377,7 +453,8 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
   }
 
   Widget _buildProxyTile(ProxyEntry entry) {
-    final selected = _draft.mode == ProxyMode.custom && _draft.activeProxy?.id == entry.id;
+    final selected =
+        _draft.mode == ProxyMode.custom && _draft.activeProxy?.id == entry.id;
     final checking = _checkingIds.contains(entry.id);
     final check = _checks[entry.id];
 
@@ -387,12 +464,17 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
       statusText = 'checking...';
       statusColor = BbblColors.textMuted;
     } else if (check == null) {
-      statusText = 'tap to test';
+      statusText = entry.note.isNotEmpty
+          ? '${entry.note} · tap to test'
+          : 'tap to test';
       statusColor = BbblColors.textMuted;
     } else if (check.online) {
-      statusText = entry.type == ProxyType.mtproto
-          ? 'online · ${check.latencyMs} ms (TG-only · chat uses Direct/System)'
-          : 'online · ${check.latencyMs} ms';
+      if (entry.type == ProxyType.cfCleanIp) {
+        final tag = check.detail.isNotEmpty ? check.detail : 'clean';
+        statusText = '$tag · ${check.latencyMs} ms';
+      } else {
+        statusText = 'online · ${check.latencyMs} ms';
+      }
       statusColor = selected ? BbblColors.online : BbblColors.textSecondary;
     } else {
       statusText = check.detail.isNotEmpty ? check.detail : 'unavailable';
@@ -447,14 +529,20 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
               ),
             ),
             PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert, size: 18, color: BbblColors.textMuted),
+              icon: const Icon(
+                Icons.more_vert,
+                size: 18,
+                color: BbblColors.textMuted,
+              ),
               onSelected: (action) async {
                 if (action == 'edit') {
                   await _openEditProxyDialog(existing: entry);
                 } else if (action == 'check') {
                   await _checkSingleProxy(entry);
                 } else if (action == 'copy') {
-                  await Clipboard.setData(ClipboardData(text: entry.toShareLink()));
+                  await Clipboard.setData(
+                    ClipboardData(text: entry.toShareLink()),
+                  );
                   widget.controller.showToast(
                     title: 'Proxy Copied',
                     message: 'Copied ${entry.type.label} link to clipboard.',
@@ -495,19 +583,21 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
   late final TextEditingController _portCtrl;
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
-  late final TextEditingController _secretCtrl;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     final e = widget.existing;
-    _type = e?.type ?? ProxyType.socks5;
+    _type = e?.type ?? ProxyType.cfCleanIp;
     _hostCtrl = TextEditingController(text: e?.host ?? '');
-    _portCtrl = TextEditingController(text: e != null ? '${e.port}' : '');
+    _portCtrl = TextEditingController(
+      text: e != null
+          ? '${e.port}'
+          : (_type == ProxyType.cfCleanIp ? '443' : ''),
+    );
     _userCtrl = TextEditingController(text: e?.username ?? '');
     _passCtrl = TextEditingController(text: e?.password ?? '');
-    _secretCtrl = TextEditingController(text: e?.secret ?? '');
   }
 
   @override
@@ -516,8 +606,21 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
     _portCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
-    _secretCtrl.dispose();
     super.dispose();
+  }
+
+  void _onTypeChanged(ProxyType next) {
+    setState(() {
+      _type = next;
+      final p = _portCtrl.text.trim();
+      if (next == ProxyType.cfCleanIp && (p.isEmpty || p == '1080' || p == '8080')) {
+        _portCtrl.text = '443';
+      } else if (next == ProxyType.socks5 && p == '443') {
+        _portCtrl.text = '1080';
+      } else if ((next == ProxyType.http || next == ProxyType.web) && p == '443') {
+        _portCtrl.text = '8080';
+      }
+    });
   }
 
   void _save() {
@@ -536,15 +639,17 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
       type: _type,
       host: host,
       port: port,
-      username: _userCtrl.text.trim(),
-      password: _passCtrl.text,
-      secret: _secretCtrl.text.trim(),
+      username: _type == ProxyType.cfCleanIp ? '' : _userCtrl.text.trim(),
+      password: _type == ProxyType.cfCleanIp ? '' : _passCtrl.text,
+      note: widget.existing?.note ?? '',
     );
     Navigator.of(context).pop(entry);
   }
 
   @override
   Widget build(BuildContext context) {
+    final isCfIp = _type == ProxyType.cfCleanIp;
+
     return Dialog(
       backgroundColor: BbblColors.surface,
       shape: RoundedRectangleBorder(
@@ -552,7 +657,7 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
         side: const BorderSide(color: BbblColors.border),
       ),
       child: SizedBox(
-        width: 370,
+        width: 380,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 18, 22, 14),
           child: Column(
@@ -560,7 +665,7 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                widget.existing == null ? 'Add proxy' : 'Edit proxy',
+                widget.existing == null ? 'Add proxy / Clean IP' : 'Edit proxy',
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
@@ -570,17 +675,22 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
               const SizedBox(height: 12),
               for (final t in ProxyType.values)
                 InkWell(
-                  onTap: () => setState(() => _type = t),
+                  onTap: () => _onTypeChanged(t),
                   borderRadius: BorderRadius.circular(8),
                   splashFactory: NoSplash.splashFactory,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 4,
+                    ),
                     child: Row(
                       children: [
                         _MonochromeRadioDot(selected: _type == t),
                         const SizedBox(width: 12),
                         Text(
-                          t.label,
+                          t == ProxyType.cfCleanIp
+                              ? 'CF IP (Cloudflare Clean IP)'
+                              : t.label,
                           style: const TextStyle(
                             fontSize: 13.5,
                             color: BbblColors.textPrimary,
@@ -592,8 +702,8 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
                 ),
               const SizedBox(height: 8),
               Text(
-                _type == ProxyType.mtproto
-                    ? 'MTProto uses Telegram proxy format (server, port, secret). For full BBBL WSS tunneling, pair with SOCKS5/HTTP or enable Auto-switch.'
+                isCfIp
+                    ? 'Connects directly to a clean Cloudflare edge IP with your BBBL Relay TLS SNI — bypasses filtered workers.dev IPs without needing a VPN.'
                     : 'Routes BBBL WebSocket (WSS) & Cloudflare relay traffic directly through this ${_type.label} proxy.',
                 style: const TextStyle(
                   fontSize: 11.5,
@@ -617,9 +727,10 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
                     flex: 7,
                     child: TextField(
                       controller: _hostCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Hostname',
-                        hintText: '127.0.0.1 or bore.pub',
+                      decoration: InputDecoration(
+                        labelText: isCfIp ? 'Clean IP' : 'Hostname',
+                        hintText:
+                            isCfIp ? '104.18.x.x or 172.67.x.x' : '127.0.0.1',
                         isDense: true,
                       ),
                     ),
@@ -631,35 +742,26 @@ class _EditProxyDialogState extends State<_EditProxyDialog> {
                       controller: _portCtrl,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Port',
-                        hintText: '1080',
+                        hintText: isCfIp ? '443' : '1080',
                         isDense: true,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
-              const Text(
-                'Credentials',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: BbblColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (_type == ProxyType.mtproto)
-                TextField(
-                  controller: _secretCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Secret',
-                    hintText: 'ee... or hex secret',
-                    isDense: true,
+              if (!isCfIp) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  'Credentials',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: BbblColors.textPrimary,
                   ),
-                )
-              else ...[
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: _userCtrl,
                   decoration: const InputDecoration(
