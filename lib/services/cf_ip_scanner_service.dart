@@ -71,12 +71,11 @@ class CfIpScannerService {
     '104.16.0.0/13',
     '104.24.0.0/14',
     '172.64.0.0/13',
-    '162.158.0.0/15',
+    '162.159.0.0/16',
     '188.114.96.0/20',
     '141.101.64.0/18',
     '198.41.128.0/17',
-    '190.93.240.0/20',
-    '173.245.48.0/20',
+    '162.158.0.0/16',
     '108.162.192.0/18',
     '103.21.244.0/22',
     '103.22.200.0/22',
@@ -299,7 +298,7 @@ class CfIpScannerService {
       final probePath = isBbblRelayHost ? '/health' : '/cdn-cgi/trace';
       final req = 'GET $probePath HTTP/1.1\r\n'
           'Host: $sniHost\r\n'
-          'User-Agent: BBBL-Scanner/1.0\r\n'
+          'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n'
           'Accept: */*\r\n'
           'Connection: close\r\n'
           '\r\n';
@@ -331,8 +330,10 @@ class CfIpScannerService {
           RegExp(r'^HTTP/\d\.\d\s+(\d{3})').firstMatch(responseText);
       final statusCode =
           statusMatch != null ? int.tryParse(statusMatch.group(1)!) ?? 0 : 0;
-      // Reject non-Cloudflare / captive portal errors (0 or 5xx/403 block pages).
-      if (statusCode < 200 || statusCode >= 500) return null;
+      // Strictly require HTTP 200 so HTTP 403 / Error 1003 / captive portals are never accepted.
+      if (statusCode != 200) return null;
+      if (isBbblRelayHost && !responseText.contains('"ok"')) return null;
+      if (!isBbblRelayHost && !responseText.contains('colo=')) return null;
 
       // Extract Cloudflare datacenter colo from `cf-ray: ...-FRA` header or `colo=FRA` body.
       var colo = '';

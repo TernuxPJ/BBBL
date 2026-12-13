@@ -10,6 +10,7 @@ import '../../core/utils/image_compressor.dart';
 import '../../services/audio_stt_service.dart';
 import '../../services/cloudflare_deployer.dart';
 import '../../services/proxy_service.dart';
+import '../../services/ws_service.dart';
 import '../../widgets/bbbl_avatar.dart';
 import '../../widgets/bbbl_button.dart';
 import '../../widgets/bbbl_icon.dart';
@@ -54,6 +55,8 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   bool _testingRelay = false;
   RelayConnectionTestResult? _testResult;
   bool _newRoomDeployBanner = false;
+  bool _loadingWorkers = false;
+  CloudflareAccountWorkersResult? _workersResult;
 
   String get _normalizedInitialRoom =>
       widget.controller.settings.roomCode.trim().toUpperCase();
@@ -268,6 +271,20 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     });
   }
 
+  Future<void> _loadAccountWorkers() async {
+    setState(() => _loadingWorkers = true);
+    final res = await widget.controller.deployer.listAccountWorkers(
+      apiToken: _cfTokenCtrl.text.trim(),
+      currentRelayUrl: _relayUrlCtrl.text.trim(),
+      proxySettings: widget.controller.settings.proxySettings,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loadingWorkers = false;
+      _workersResult = res;
+    });
+  }
+
   Future<void> _confirmClearHistory() async {
     final confirmed = await showBbblAnimatedDialog<bool>(
       context: context,
@@ -301,8 +318,8 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
       child: SizedBox(
-        width: 680,
-        height: 620,
+        width: 720,
+        height: 650,
         child: Column(
           children: [
             // Header
@@ -335,7 +352,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                 Tab(text: 'Profile & Room'),
                 Tab(text: 'Cloudflare Relay'),
                 Tab(text: 'Audio & Voice'),
-                Tab(text: 'Storage'),
+                Tab(text: 'Database & Storage'),
               ],
             ),
             Expanded(
@@ -816,8 +833,14 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
             ? BbblColors.danger
             : BbblColors.warning);
 
-    final validSelectedId =
-        devices.any((d) => d.deviceId == _selectedMicId) ? _selectedMicId : -1;
+    final safeDevices = devices.isNotEmpty
+        ? devices
+        : const <AudioInputDevice>[
+            AudioInputDevice(deviceId: -1, name: 'Default System Microphone'),
+          ];
+    final validSelectedId = safeDevices.any((d) => d.deviceId == _selectedMicId)
+        ? _selectedMicId
+        : safeDevices.first.deviceId;
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -881,20 +904,21 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
           iconEnabledColor: BbblColors.textSecondary,
           style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
           decoration: const InputDecoration(labelText: 'Active Microphone Input Device'),
-          items: devices
+          items: safeDevices
               .map((d) => DropdownMenuItem<int>(
                     value: d.deviceId,
                     child: Text(
                       d.name,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
                     ),
                   ))
               .toList(),
           onChanged: (val) {
             if (val == null) return;
-            final match = devices.firstWhere(
+            final match = safeDevices.firstWhere(
               (d) => d.deviceId == val,
-              orElse: () => devices.first,
+              orElse: () => safeDevices.first,
             );
             setState(() {
               _selectedMicId = match.deviceId;
@@ -940,29 +964,188 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   }
 
   Widget _buildStorageTab() {
+    final ctrl = widget.controller;
+    final isConn = ctrl.connectionState == WsConnectionState.connected;
+    final workersRes = _workersResult;
+
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
         StorageMeterCard(
-          stats: widget.controller.storageStats,
+          stats: ctrl.storageStats,
           compact: false,
+          relayUrl: _relayUrlCtrl.text.trim().isNotEmpty
+              ? _relayUrlCtrl.text.trim()
+              : ctrl.settings.relayUrl,
+          roomCode: _roomCtrl.text.trim().isNotEmpty
+              ? _roomCtrl.text.trim()
+              : ctrl.settings.roomCode,
+          isConnected: isConn,
           onRefresh: () async {
-            await widget.controller.refreshStorageStats();
+            await ctrl.refreshStorageStats();
             if (mounted) setState(() {});
           },
           onClearHistory: _confirmClearHistory,
         ),
         const SizedBox(height: 16),
+
+        // Cloudflare Account Workers Inspector (shows all Workers on account & highlights active DB)
         Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: BbblColors.bg,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: BbblColors.borderSubtle),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: BbblColors.border),
           ),
-          child: const Text(
-            'Messages, photos, voice notes, and shared plans are stored privately in your room\'s cloud storage (5 GB free quota).',
-            style: TextStyle(fontSize: 12, color: BbblColors.textSecondary, height: 1.5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: BbblColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: BbblColors.border),
+                    ),
+                    child: const Center(
+                      child: BbblIcon('cloud', size: 15, color: BbblColors.textPrimary),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Cloudflare Account Workers',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: BbblColors.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          'Inspect all Workers on your Cloudflare account and verify which SQLite DB is active',
+                          style: TextStyle(fontSize: 11.2, color: BbblColors.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _loadingWorkers ? null : _loadAccountWorkers,
+                    icon: _loadingWorkers
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const BbblIcon('refresh', size: 13, color: BbblColors.textPrimary),
+                    label: Text(_loadingWorkers ? 'Loading...' : 'Load Workers'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                      textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+              if (workersRes != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  workersRes.success
+                      ? '${workersRes.message}${workersRes.subdomain.isNotEmpty ? ' • ${workersRes.subdomain}.workers.dev' : ''}'
+                      : workersRes.message,
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    fontWeight: FontWeight.w600,
+                    color: workersRes.success ? BbblColors.textSecondary : BbblColors.danger,
+                  ),
+                ),
+                if (workersRes.workers.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  for (final w in workersRes.workers)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: w.isActiveRelay
+                            ? BbblColors.surfaceElevated
+                            : BbblColors.surface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: w.isActiveRelay ? BbblColors.primary : BbblColors.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      w.name,
+                                      style: BbblTheme.monoStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: BbblColors.textPrimary,
+                                      ),
+                                    ),
+                                    if (w.isActiveRelay) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: BbblColors.primary,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: const Text(
+                                          'ACTIVE DB',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: BbblColors.bg,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                if (w.wssUrl.isNotEmpty)
+                                  Text(
+                                    w.wssUrl,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: BbblTheme.monoStyle(
+                                      fontSize: 10.5,
+                                      color: BbblColors.textMuted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (!w.isActiveRelay && w.wssUrl.isNotEmpty)
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  _relayUrlCtrl.text = w.wssUrl;
+                                  _workerNameCtrl.text = w.name;
+                                });
+                                _tabCtrl.animateTo(1);
+                              },
+                              child: const Text('Use'),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ],
           ),
         ),
       ],

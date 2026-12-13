@@ -115,16 +115,33 @@ export class BbblRoom extends DurableObject {
     };
   }
 
-  _getStorageStats() {
-    const usedBytes = Number(this.sql.databaseSize || 0);
+  _getStorageStats(roomCode = null) {
+    let usedBytes = Number(this.sql.databaseSize || 0);
+    if (!Number.isFinite(usedBytes) || usedBytes <= 0) {
+      try {
+        const pc = Number(this.sql.exec('PRAGMA page_count').one()?.page_count || 0);
+        const ps = Number(this.sql.exec('PRAGMA page_size').one()?.page_size || 4096);
+        usedBytes = pc * ps;
+      } catch (_) {
+        usedBytes = 0;
+      }
+    }
     const limitBytes = SQLITE_FREE_TIER_LIMIT_BYTES;
     const remainingBytes = Math.max(0, limitBytes - usedBytes);
     const usedPercent = Number(((usedBytes / limitBytes) * 100).toFixed(4));
 
     const msgRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM messages').one();
-    const photoRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM messages WHERE image_data IS NOT NULL AND image_data != ''").one();
+    const voiceRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM messages WHERE image_data LIKE 'data:audio/%' OR body LIKE '__bbbl_voice__:%'").one();
+    const photoRow = this.sql.exec("SELECT COUNT(*) AS cnt FROM messages WHERE image_data IS NOT NULL AND image_data != '' AND image_data NOT LIKE 'data:audio/%' AND body NOT LIKE '__bbbl_voice__:%' AND body NOT LIKE '__bbbl_file__:%'").one();
     const schedRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM schedules').one();
     const peerRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM peers').one();
+    let resolvedRoom = roomCode || '';
+    if (!resolvedRoom) {
+      try {
+        const bound = this.sql.exec("SELECT value FROM worker_meta WHERE key = 'bound_room'").toArray();
+        if (bound.length > 0 && bound[0].value) resolvedRoom = String(bound[0].value);
+      } catch (_) {}
+    }
 
     return {
       used_bytes: usedBytes,
@@ -133,9 +150,14 @@ export class BbblRoom extends DurableObject {
       used_percent: usedPercent,
       message_count: Number(msgRow?.cnt || 0),
       photo_count: Number(photoRow?.cnt || 0),
+      voice_count: Number(voiceRow?.cnt || 0),
       schedule_count: Number(schedRow?.cnt || 0),
       peer_count: Number(peerRow?.cnt || 0),
+      online_sockets: this.ctx.getWebSockets().length,
       max_users: MAX_USERS_PER_ROOM,
+      room_code: resolvedRoom,
+      db_engine: 'Cloudflare Durable Objects SQLite',
+      updated_at: new Date().toISOString(),
     };
   }
 
@@ -201,10 +223,14 @@ export class BbblRoom extends DurableObject {
   }
 
   _sendRoomSnapshotChunked(ws, roomCode, peers, messages, schedules, stats) {
-    // Pack newest messages into the initial room_snapshot up to MAX_WS_FRAME_BYTES,
-    // then stream remaining older history in ordered messages_batch frames so no
-    // single WebSocket frame ever exceeds Cloudflare's 1 MiB limit.
+    // Guarantee peers + schedules + storage_stats ALWAYS arrive in room_snapshot
+    // well below Cloudflare's 1 MiB WebSocket frame cap, even when recent messages
+    // contain large base64 photos or voice clips.
     const encoder = new TextEncoder();
+    const SAFE_SNAPSHOT_BYTES = Math.min(240 * 1024, MAX_WS_FRAME_BYTES);
+    const SAFE_BATCH_BYTES = Math.min(320 * 1024, MAX_WS_FRAME_BYTES);
+    const MAX_SOLO_MSG_BYTES = 850 * 1024;
+
     const baseOverhead = encoder.encode(
       JSON.stringify({
         type: 'room_snapshot',
@@ -216,7 +242,7 @@ export class BbblRoom extends DurableObject {
       })
     ).length;
 
-    const initialBudget = Math.max(64 * 1024, MAX_WS_FRAME_BYTES - baseOverhead);
+    const initialBudget = Math.max(0, SAFE_SNAPSHOT_BYTES - baseOverhead);
     const initialMsgs = [];
     let initialBytes = 0;
     let splitIdx = messages.length;
@@ -224,7 +250,7 @@ export class BbblRoom extends DurableObject {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       const mBytes = encoder.encode(JSON.stringify(m)).length + 2;
-      if (initialMsgs.length > 0 && initialBytes + mBytes > initialBudget) {
+      if (initialBytes + mBytes > initialBudget) {
         break;
       }
       initialMsgs.push(m);
@@ -233,7 +259,7 @@ export class BbblRoom extends DurableObject {
     }
     initialMsgs.reverse();
 
-    this._send(ws, {
+    const sentPrimary = this._send(ws, {
       type: 'room_snapshot',
       room_code: roomCode,
       peers,
@@ -242,14 +268,49 @@ export class BbblRoom extends DurableObject {
       storage_stats: stats,
     });
 
-    // Stream any remaining older messages in safe chunks
+    if (!sentPrimary) {
+      // Fallback: strip avatars so the peer roster ALWAYS delivers immediately,
+      // then push individual presence_changed frames for each peer.
+      const litePeers = peers.map((p) => ({ ...p, avatar_data: null }));
+      this._send(ws, {
+        type: 'room_snapshot',
+        room_code: roomCode,
+        peers: litePeers,
+        messages: [],
+        schedules,
+        storage_stats: stats,
+      });
+      for (const p of peers) {
+        this._send(ws, { type: 'presence_changed', presence: p });
+      }
+      splitIdx = messages.length;
+    }
+
+    // Stream any remaining messages in safe chunks
     if (splitIdx > 0) {
       let batch = [];
       let batchBytes = 0;
       for (let i = splitIdx - 1; i >= 0; i--) {
         const m = messages[i];
         const mBytes = encoder.encode(JSON.stringify(m)).length + 2;
-        if (batch.length > 0 && batchBytes + mBytes > MAX_WS_FRAME_BYTES) {
+        if (mBytes > MAX_SOLO_MSG_BYTES) {
+          if (batch.length > 0) {
+            batch.reverse();
+            this._send(ws, { type: 'messages_batch', messages: batch });
+            batch = [];
+            batchBytes = 0;
+          }
+          // Try sending oversized single message solo; if Cloudflare rejects it,
+          // strip the oversized image payload so the text/metadata still syncs.
+          if (!this._send(ws, { type: 'messages_batch', messages: [m] })) {
+            this._send(ws, {
+              type: 'messages_batch',
+              messages: [{ ...m, image_data: null, audio_data: null }],
+            });
+          }
+          continue;
+        }
+        if (batch.length > 0 && batchBytes + mBytes > SAFE_BATCH_BYTES) {
           batch.reverse();
           this._send(ws, { type: 'messages_batch', messages: batch });
           batch = [];
@@ -302,7 +363,7 @@ export class BbblRoom extends DurableObject {
         JSON.stringify({
           ok: true,
           room_code: roomCode,
-          storage_stats: this._getStorageStats(),
+          storage_stats: this._getStorageStats(roomCode),
           online_sockets: this.ctx.getWebSockets().length,
         }),
         { headers: { 'Content-Type': 'application/json; charset=utf-8' } }
@@ -340,7 +401,11 @@ export class BbblRoom extends DurableObject {
 
     switch (packet.type) {
       case 'heartbeat': {
-        this._send(ws, { type: 'heartbeat_ack', timestamp: nowIso });
+        const ack = { type: 'heartbeat_ack', timestamp: nowIso };
+        if (packet.include_peers === true) {
+          ack.peers = this._getAllPeers();
+        }
+        this._send(ws, ack);
         break;
       }
 
@@ -688,7 +753,7 @@ export class BbblRoom extends DurableObject {
 
         this.sql.exec(
           `INSERT INTO schedules (id, title, note, scheduled_for, created_by, created_by_name, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?)`,
           id,
           title,
           note,
@@ -705,7 +770,7 @@ export class BbblRoom extends DurableObject {
           scheduled_for: scheduledFor,
           created_by: meta.userId,
           created_by_name: meta.displayName,
-          status: 'pending',
+          status: 'accepted',
           created_at: nowIso,
         };
         const stats = this._getStorageStats();
@@ -751,6 +816,15 @@ export class BbblRoom extends DurableObject {
       case 'cancel_schedule': {
         if (!meta.userId || !packet.schedule_id) return;
         const id = String(packet.schedule_id);
+        const rows = this.sql.exec('SELECT created_by FROM schedules WHERE id = ?', id).toArray();
+        if (rows.length === 0) return;
+        if (String(rows[0].created_by || '') !== String(meta.userId)) {
+          this._send(ws, {
+            type: 'error',
+            message: 'Only the creator can delete this task.',
+          });
+          return;
+        }
         this.sql.exec('DELETE FROM schedules WHERE id = ?', id);
         const stats = this._getStorageStats();
         this._broadcast({ type: 'schedule_removed', schedule_id: id, storage_stats: stats });

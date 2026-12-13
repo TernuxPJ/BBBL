@@ -31,6 +31,7 @@ class NativeOverlayService {
     required String body,
     required String timeText,
     bool isError = false,
+    String? avatarData,
   }) async {
     if (!Platform.isWindows) return;
     try {
@@ -39,6 +40,7 @@ class NativeOverlayService {
         'body': body,
         'timeText': timeText,
         'isError': isError,
+        'avatarData': avatarData ?? '',
       });
     } catch (_) {}
   }

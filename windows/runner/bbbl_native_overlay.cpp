@@ -1,9 +1,11 @@
 #include "bbbl_native_overlay.h"
 
 #include <dwmapi.h>
+#include <ole2.h>
 #include <flutter/standard_method_codec.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace {
 
@@ -11,9 +13,19 @@ constexpr wchar_t kToastClassName[] = L"BbblNativeToastWindowClass";
 constexpr wchar_t kTrayClassName[] = L"BbblNativeTrayPopoverClass";
 constexpr UINT_PTR kToastAnimTimerId = 1001;
 constexpr UINT kMsgDispatchDartAction = WM_APP + 101;
-constexpr double kToastInMs = 260.0;
-constexpr double kToastHoldMs = 4600.0;
-constexpr double kToastOutMs = 220.0;
+
+constexpr int kMaxVisibleToasts = 3;
+constexpr double kToastInMs = 240.0;
+constexpr double kToastHoldMs = 4800.0;
+constexpr double kToastOutMs = 200.0;
+
+constexpr int kToastCardW = 376;
+constexpr int kToastCardH = 96;
+constexpr int kToastGap = 10;
+constexpr int kHideAllH = 34;
+constexpr int kHideAllGap = 8;
+constexpr int kSlidePad = 28;
+constexpr int kShadowPad = 8;
 
 double NowMs() {
   static LARGE_INTEGER freq = []() {
@@ -68,6 +80,11 @@ float GetDpiScale() {
 
 int S(int logical_px, float scale) {
   return static_cast<int>(std::lround(static_cast<float>(logical_px) * scale));
+}
+
+Gdiplus::Color WithAlpha(const Gdiplus::Color& c, float factor) {
+  int a = static_cast<int>(std::lround(static_cast<float>(c.GetA()) * std::clamp(factor, 0.0f, 1.0f)));
+  return Gdiplus::Color(static_cast<BYTE>(std::clamp(a, 0, 255)), c.GetR(), c.GetG(), c.GetB());
 }
 
 void AddRoundRectPath(Gdiplus::GraphicsPath& path,
@@ -138,6 +155,113 @@ std::wstring NextCycledStatusLabel(const std::wstring& current) {
   return L"Online";
 }
 
+std::vector<BYTE> Base64Decode(const std::string& input) {
+  static constexpr int8_t kLut[256] = {
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+      52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
+      -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+      15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+      -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+      41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+  };
+  std::vector<BYTE> out;
+  out.reserve((input.size() * 3) / 4);
+  int val = 0;
+  int valb = -8;
+  for (unsigned char c : input) {
+    int8_t d = kLut[c];
+    if (d == -1) continue;
+    if (d == -2) break;
+    val = (val << 6) + d;
+    valb += 6;
+    if (valb >= 0) {
+      out.push_back(static_cast<BYTE>((val >> valb) & 0xFF));
+      valb -= 8;
+    }
+  }
+  return out;
+}
+
+std::unique_ptr<Gdiplus::Bitmap> DecodeAvatarBitmap(const std::string& data_uri) {
+  if (data_uri.empty()) return nullptr;
+  std::string b64 = data_uri;
+  size_t comma = b64.find(',');
+  if (comma != std::string::npos) {
+    b64 = b64.substr(comma + 1);
+  }
+  if (b64.empty()) return nullptr;
+
+  std::vector<BYTE> bytes = Base64Decode(b64);
+  if (bytes.size() < 16) return nullptr;
+
+  HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+  if (!hmem) return nullptr;
+  void* mem_ptr = GlobalLock(hmem);
+  if (!mem_ptr) {
+    GlobalFree(hmem);
+    return nullptr;
+  }
+  std::memcpy(mem_ptr, bytes.data(), bytes.size());
+  GlobalUnlock(hmem);
+
+  IStream* stream = nullptr;
+  if (FAILED(CreateStreamOnHGlobal(hmem, TRUE, &stream)) || !stream) {
+    GlobalFree(hmem);
+    return nullptr;
+  }
+
+  std::unique_ptr<Gdiplus::Bitmap> src(Gdiplus::Bitmap::FromStream(stream));
+  if (!src || src->GetLastStatus() != Gdiplus::Ok) {
+    stream->Release();
+    return nullptr;
+  }
+
+  const UINT sw = src->GetWidth();
+  const UINT sh = src->GetHeight();
+  if (sw == 0 || sh == 0) {
+    src.reset();
+    stream->Release();
+    return nullptr;
+  }
+
+  // Copy into a self-contained 128x128 square PARGB bitmap (center-cropped)
+  // so no lazy IStream reference remains after stream->Release()
+  constexpr int kAvatarTex = 128;
+  auto tex = std::make_unique<Gdiplus::Bitmap>(kAvatarTex, kAvatarTex, PixelFormat32bppPARGB);
+  if (tex->GetLastStatus() != Gdiplus::Ok) {
+    src.reset();
+    stream->Release();
+    return nullptr;
+  }
+
+  {
+    Gdiplus::Graphics tg(tex.get());
+    tg.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+    tg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    tg.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+    const UINT side = std::min(sw, sh);
+    const int sx = static_cast<int>((sw - side) / 2);
+    const int sy = static_cast<int>((sh - side) / 2);
+    Gdiplus::Rect dst(0, 0, kAvatarTex, kAvatarTex);
+    tg.DrawImage(src.get(), dst, sx, sy, static_cast<int>(side), static_cast<int>(side), Gdiplus::UnitPixel);
+  }
+
+  src.reset();
+  stream->Release();
+  return tex;
+}
+
 }  // namespace
 
 BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
@@ -161,7 +285,8 @@ BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
           ShowToast(Utf8ToWide(GetStringArg(*args, "title")),
                     Utf8ToWide(GetStringArg(*args, "body")),
                     Utf8ToWide(GetStringArg(*args, "timeText")),
-                    GetBoolArg(*args, "isError", false));
+                    GetBoolArg(*args, "isError", false),
+                    GetStringArg(*args, "avatarData"));
           result->Success();
           return;
         }
@@ -196,13 +321,19 @@ BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
 }
 
 BbblNativeOverlay::~BbblNativeOverlay() {
+  if (channel_) {
+    channel_->SetMethodCallHandler(nullptr);
+  }
   pending_actions_.clear();
+  toasts_.clear();
   if (toast_hwnd_) {
     KillTimer(toast_hwnd_, kToastAnimTimerId);
+    SetWindowLongPtrW(toast_hwnd_, GWLP_USERDATA, 0);
     DestroyWindow(toast_hwnd_);
     toast_hwnd_ = nullptr;
   }
   if (tray_hwnd_) {
+    SetWindowLongPtrW(tray_hwnd_, GWLP_USERDATA, 0);
     DestroyWindow(tray_hwnd_);
     tray_hwnd_ = nullptr;
   }
@@ -303,21 +434,23 @@ void BbblNativeOverlay::EnsureCachedFonts(float scale) {
   fonts_.tray_mono = MakeFontPx(L"Geist Mono Medium", L"Geist Mono", L"Consolas",
                                 12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
 
-  // Toast fonts
+  // Toast fonts (exact verified TTF internal family names for crisp GridFit rendering)
   fonts_.toast_badge = MakeFontPx(L"Geist", L"Geist SemiBold", L"Segoe UI",
-                                  17.0f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+                                  16.5f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
   fonts_.toast_close = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
                                   12.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_title_en = MakeFontPx(L"Geist SemiBold", L"Geist", L"Segoe UI",
-                                     13.6f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
-  fonts_.toast_title_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
-                                     13.6f * scale, Gdiplus::FontStyleBold, Gdiplus::FontStyleBold);
+                                     13.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
+  fonts_.toast_title_fa = MakeFontPx(L"Vazirmatn SemiBold", L"Vazirmatn", L"Segoe UI",
+                                     13.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleBold);
   fonts_.toast_time = MakeFontPx(L"Geist Mono", nullptr, L"Consolas",
-                                 10.8f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+                                 11.0f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_body_en = MakeFontPx(L"Geist", nullptr, L"Segoe UI",
-                                    12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+                                    12.6f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
   fonts_.toast_body_fa = MakeFontPx(L"Vazirmatn", nullptr, L"Segoe UI",
-                                    12.5f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+                                    12.6f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
+  fonts_.toast_hide_all = MakeFontPx(L"Geist Medium", L"Geist", L"Segoe UI",
+                                     12.4f * scale, Gdiplus::FontStyleRegular, Gdiplus::FontStyleRegular);
 }
 
 void BbblNativeOverlay::RegisterClasses() {
@@ -346,7 +479,6 @@ void BbblNativeOverlay::ApplyRoundedCorners(HWND hwnd) {
   // Windows 11 native rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
   DWORD pref = 2;
   DwmSetWindowAttribute(hwnd, 33, &pref, sizeof(pref));
-  // Dark frame preference
   BOOL dark = TRUE;
   DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
 }
@@ -393,149 +525,586 @@ void BbblNativeOverlay::ApplyOptimisticTrayAction(const std::string& action) {
 }
 
 // ============================================================================
-// 1. TELEGRAM DESKTOP-STYLE FLOATING NOTIFICATION WINDOW
+// 1. TELEGRAM DESKTOP-STYLE STACKED FLOATING NOTIFICATIONS (UP TO 3 + "Hide all")
+//    - 32-bit per-pixel ARGB UpdateLayeredWindow (transparent click-through gaps)
 //    - High-resolution QueryPerformanceCounter timing (~120Hz smooth frames)
-//    - Smooth bottom-up slide + opacity fade (easeOutQuart in, easeInCubic out)
-//    - Hover-to-pause auto-dismiss & progress bar
-//    - Proper RTL right-alignment for Persian messages
+//    - Smooth bottom-up slide + upward stack shift + "Hide all" bar when >= 2 cards
+//    - Hover-to-pause countdown & progress bar + RTL Persian alignment
 // ============================================================================
+
+void BbblNativeOverlay::LayoutToastTargets(float scale) {
+  const int card_h = S(kToastCardH, scale);
+  const int gap = S(kToastGap, scale);
+  const int slide_pad = S(kSlidePad, scale);
+  const int bottom_y = toast_win_h_ - slide_pad - card_h;
+
+  // Active (non-closing) items stack from newest (index 0 -> bottom) upward (index 1, 2)
+  int slot = 0;
+  for (int i = static_cast<int>(toasts_.size()) - 1; i >= 0; --i) {
+    auto& item = toasts_[static_cast<size_t>(i)];
+    if (item.closing) continue;
+    item.target_y = static_cast<double>(bottom_y - slot * (card_h + gap));
+    slot++;
+  }
+}
 
 void BbblNativeOverlay::ShowToast(const std::wstring& title,
                                   const std::wstring& body,
                                   const std::wstring& time_text,
-                                  bool is_error) {
+                                  bool is_error,
+                                  const std::string& avatar_data) {
   const double now = NowMs();
-  toast_title_ = title;
-  toast_body_ = body;
-  toast_time_ = time_text;
-  toast_is_error_ = is_error;
-  toast_closing_ = false;
-  toast_close_hovered_ = false;
-  toast_hovered_ = false;
-  toast_settled_ = false;
-  toast_start_ms_ = now;
-  toast_last_tick_ms_ = now;
-  toast_hold_elapsed_ms_ = 0.0;
-  toast_last_bar_paint_ms_ = now;
-
   const float scale = GetDpiScale();
   EnsureCachedFonts(scale);
-  toast_w_ = S(368, scale);
-  toast_h_ = S(96, scale);
+
+  const int card_w = S(kToastCardW, scale);
+  const int card_h = S(kToastCardH, scale);
+  const int gap = S(kToastGap, scale);
+  const int hide_h = S(kHideAllH, scale);
+  const int hide_gap = S(kHideAllGap, scale);
+  const int slide_pad = S(kSlidePad, scale);
+  const int margin = S(16, scale);
+
+  const int sh_pad = S(kShadowPad, scale);
+  toast_win_w_ = card_w + (sh_pad * 2);
+  toast_win_h_ = hide_h + hide_gap + (kMaxVisibleToasts * card_h) + ((kMaxVisibleToasts - 1) * gap) + slide_pad + (sh_pad * 2) + S(8, scale);
 
   RECT work = {0, 0, 1920, 1040};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  const int margin = S(16, scale);
-  const int slide_in_px = S(28, scale);
-  toast_target_x_ = work.right - toast_w_ - margin;
-  toast_target_y_ = work.bottom - toast_h_ - margin;
+  toast_win_x_ = work.right - card_w - margin - sh_pad;
+  toast_win_y_ = work.bottom - toast_win_h_ + slide_pad - margin;
 
   if (!toast_hwnd_) {
     toast_hwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         kToastClassName,
-        L"BBBL Notification",
+        L"BBBL Notifications",
         WS_POPUP,
-        toast_target_x_,
-        toast_target_y_ + slide_in_px,
-        toast_w_,
-        toast_h_,
+        toast_win_x_,
+        toast_win_y_,
+        toast_win_w_,
+        toast_win_h_,
         nullptr,
         nullptr,
         GetModuleHandle(nullptr),
         this);
-    if (toast_hwnd_) {
-      ApplyRoundedCorners(toast_hwnd_);
-    }
   }
   if (!toast_hwnd_) return;
 
-  SetLayeredWindowAttributes(toast_hwnd_, 0, 4, LWA_ALPHA);
+  // Enforce max 3 visible active toasts: gracefully dismiss the oldest active one
+  int active_count = 0;
+  for (const auto& t : toasts_) {
+    if (!t.closing) active_count++;
+  }
+  while (active_count >= kMaxVisibleToasts) {
+    for (auto& t : toasts_) {
+      if (!t.closing) {
+        t.closing = true;
+        t.close_ms = now;
+        active_count--;
+        break;
+      }
+    }
+  }
+
+  const int bottom_y = toast_win_h_ - slide_pad - card_h;
+  ToastItem item;
+  item.id = next_toast_id_++;
+  item.title = title;
+  item.body = body;
+  item.time_text = time_text;
+  item.is_error = is_error;
+  item.created_ms = now;
+  item.cur_y = static_cast<double>(bottom_y + S(24, scale));
+  item.target_y = static_cast<double>(bottom_y);
+  item.alpha = 0.02f;
+  if (!is_error && !avatar_data.empty()) {
+    item.avatar_bmp = DecodeAvatarBitmap(avatar_data);
+  }
+  toasts_.push_back(std::move(item));
+
+  LayoutToastTargets(scale);
+  toast_last_tick_ms_ = now;
+
   SetWindowPos(toast_hwnd_,
                HWND_TOPMOST,
-               toast_target_x_,
-               toast_target_y_ + slide_in_px,
-               toast_w_,
-               toast_h_,
+               toast_win_x_,
+               toast_win_y_,
+               toast_win_w_,
+               toast_win_h_,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  InvalidateRect(toast_hwnd_, nullptr, FALSE);
-  SetTimer(toast_hwnd_, kToastAnimTimerId, 8, nullptr);
+  RenderToastStackLayered();
+  SetTimer(toast_hwnd_, kToastAnimTimerId, 16, nullptr);
 }
 
 void BbblNativeOverlay::HideToast() {
-  if (!toast_hwnd_ || !IsWindowVisible(toast_hwnd_)) return;
-  if (!toast_closing_) {
-    toast_closing_ = true;
-    toast_close_ms_ = NowMs();
+  DismissAllToasts();
+}
+
+void BbblNativeOverlay::DismissToastById(int id) {
+  const double now = NowMs();
+  bool changed = false;
+  for (auto& t : toasts_) {
+    if (t.id == id && !t.closing) {
+      t.closing = true;
+      t.close_ms = now;
+      changed = true;
+      break;
+    }
+  }
+  if (changed) {
+    LayoutToastTargets(GetDpiScale());
+  }
+}
+
+void BbblNativeOverlay::DismissAllToasts() {
+  if (toasts_.empty()) return;
+  const double now = NowMs();
+  for (auto& t : toasts_) {
+    if (!t.closing) {
+      t.closing = true;
+      t.close_ms = now;
+    }
   }
 }
 
 void BbblNativeOverlay::TickToastAnimation() {
   if (!toast_hwnd_) return;
   const double now = NowMs();
-  const double dt = std::clamp(now - toast_last_tick_ms_, 0.0, 50.0);
+  const double dt = std::clamp(now - toast_last_tick_ms_, 0.0, 45.0);
   toast_last_tick_ms_ = now;
-
   const float scale = GetDpiScale();
-  const int slide_in_px = S(28, scale);
-  const int slide_out_px = S(20, scale);
 
-  if (!toast_closing_) {
-    const double since_start = now - toast_start_ms_;
-    if (since_start < kToastInMs) {
-      // Telegram Desktop-style smooth bottom-up slide + opacity fade (easeOutQuart)
-      const double t = std::clamp(since_start / kToastInMs, 0.0, 1.0);
-      const double inv = 1.0 - t;
-      const double ease_pos = 1.0 - (inv * inv * inv * inv);
-      const double ease_alpha = 1.0 - (inv * inv * inv);
-      const int cur_y = toast_target_y_ + static_cast<int>(std::lround((1.0 - ease_pos) * slide_in_px));
-      const BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround(ease_alpha * 255.0)), 0, 255));
-      SetLayeredWindowAttributes(toast_hwnd_, 0, alpha, LWA_ALPHA);
-      SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, cur_y, 0, 0,
-                   SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+  // Smoothly update each toast's alpha, position, and hold timer
+  const double smooth_k = 1.0 - std::exp(-dt / 55.0);
+  int active_count = 0;
+
+  for (auto& item : toasts_) {
+    if (!item.closing) {
+      const double age = now - item.created_ms;
+      if (age < kToastInMs) {
+        const double t = std::clamp(age / kToastInMs, 0.0, 1.0);
+        const double inv = 1.0 - t;
+        item.alpha = static_cast<float>(1.0 - inv * inv * inv);
+      } else {
+        item.alpha = 1.0f;
+        if (!toast_stack_hovered_) {
+          item.hold_elapsed_ms += dt;
+          if (item.hold_elapsed_ms >= kToastHoldMs) {
+            item.closing = true;
+            item.close_ms = now;
+          }
+        }
+      }
+      item.cur_y += (item.target_y - item.cur_y) * smooth_k;
+      if (std::fabs(item.target_y - item.cur_y) < 0.35) {
+        item.cur_y = item.target_y;
+      }
+      if (!item.closing) active_count++;
     } else {
-      // Snap once to final resting position & full opacity
-      if (!toast_settled_) {
-        toast_settled_ = true;
-        SetLayeredWindowAttributes(toast_hwnd_, 0, 255, LWA_ALPHA);
-        SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, toast_target_y_, 0, 0,
-                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-        InvalidateRect(toast_hwnd_, nullptr, FALSE);
-        toast_last_bar_paint_ms_ = now;
-        return;
-      }
+      const double c_age = now - item.close_ms;
+      const double t = std::clamp(c_age / kToastOutMs, 0.0, 1.0);
+      const double ease = t * t * t;
+      item.alpha = static_cast<float>(1.0 - ease);
+      item.cur_y += (dt * 0.07 * scale);
+    }
+  }
 
-      // Hover-to-pause: freeze hold timer & progress bar while cursor is over the notification
-      if (!toast_hovered_) {
-        toast_hold_elapsed_ms_ += dt;
-        if (toast_hold_elapsed_ms_ >= kToastHoldMs) {
-          toast_closing_ = true;
-          toast_close_ms_ = now;
-          return;
-        }
-        // Smooth 60fps repaint of the bottom progress bar only
-        if (now - toast_last_bar_paint_ms_ >= 16.0) {
-          toast_last_bar_paint_ms_ = now;
-          const int bar_h = S(4, scale);
-          RECT bar_rc = {0, toast_h_ - bar_h, toast_w_, toast_h_};
-          InvalidateRect(toast_hwnd_, &bar_rc, FALSE);
-        }
+  // Remove fully faded-out items
+  const size_t before_sz = toasts_.size();
+  toasts_.erase(
+      std::remove_if(toasts_.begin(), toasts_.end(),
+                     [](const ToastItem& it) { return it.closing && it.alpha <= 0.01f; }),
+      toasts_.end());
+  if (toasts_.size() != before_sz) {
+    LayoutToastTargets(scale);
+  }
+
+  // Smoothly fade "Hide all" bar when >= 2 active notifications are stacked
+  const float hide_target = (active_count >= 2) ? 1.0f : 0.0f;
+  hide_all_alpha_ += static_cast<float>((hide_target - hide_all_alpha_) * smooth_k);
+  if (std::fabs(hide_target - hide_all_alpha_) < 0.01f) {
+    hide_all_alpha_ = hide_target;
+  }
+
+  if (toasts_.empty()) {
+    hide_all_alpha_ = 0.0f;
+    hide_all_rect_ = {0, 0, 0, 0};
+    toast_stack_hovered_ = false;
+    toast_hovered_id_ = 0;
+    toast_close_hovered_id_ = 0;
+    hide_all_hovered_ = false;
+    KillTimer(toast_hwnd_, kToastAnimTimerId);
+    ShowWindow(toast_hwnd_, SW_HIDE);
+    return;
+  }
+
+  // Zero-CPU idle when user is hovering a settled stack (all cards at final Y & full alpha)
+  if (toast_stack_hovered_ && std::fabs(hide_target - hide_all_alpha_) < 0.01f) {
+    bool any_moving = false;
+    for (const auto& it : toasts_) {
+      if (it.closing || it.alpha < 0.995f || std::fabs(it.target_y - it.cur_y) > 0.35) {
+        any_moving = true;
+        break;
       }
+    }
+    if (!any_moving) return;
+  }
+
+  RenderToastStackLayered();
+}
+
+void BbblNativeOverlay::RenderToastStackLayered() {
+  if (!toast_hwnd_ || toast_win_w_ <= 0 || toast_win_h_ <= 0) return;
+  const float scale = GetDpiScale();
+  EnsureCachedFonts(scale);
+
+  HDC screen_dc = GetDC(nullptr);
+  if (!screen_dc) return;
+  HDC mem_dc = CreateCompatibleDC(screen_dc);
+  if (!mem_dc) {
+    ReleaseDC(nullptr, screen_dc);
+    return;
+  }
+
+  BITMAPINFO bmi = {};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = toast_win_w_;
+  bmi.bmiHeader.biHeight = -toast_win_h_;  // top-down 32-bit DIB
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (dib && bits) {
+    std::memset(bits, 0, static_cast<size_t>(toast_win_w_) * static_cast<size_t>(toast_win_h_) * 4);
+    HGDIOBJ old_bmp = SelectObject(mem_dc, dib);
+
+    {
+      Gdiplus::Graphics g(mem_dc);
+      g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+      g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+      g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+      g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+      g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+      PaintToastStack(g, toast_win_w_, toast_win_h_, scale);
+    }
+
+    POINT pt_src = {0, 0};
+    POINT pt_dst = {toast_win_x_, toast_win_y_};
+    SIZE sz = {toast_win_w_, toast_win_h_};
+    BLENDFUNCTION bf = {};
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+
+    UpdateLayeredWindow(toast_hwnd_, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, 0, &bf, ULW_ALPHA);
+
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib);
+  }
+
+  DeleteDC(mem_dc);
+  ReleaseDC(nullptr, screen_dc);
+}
+
+void BbblNativeOverlay::PaintToastStack(Gdiplus::Graphics& g, int w, int /*h*/, float scale) {
+  const int sh_pad = S(kShadowPad, scale);
+  const int card_x = sh_pad;
+  const int card_w = w - (sh_pad * 2);
+  const int card_h = S(kToastCardH, scale);
+  const int radius = S(14, scale);
+  const int pad = S(14, scale);
+  const int icon_sz = S(44, scale);
+  const int close_sz = S(22, scale);
+
+  double topmost_y = 1e9;
+  int visible_active = 0;
+  for (auto& item : toasts_) {
+    if (!item.closing) {
+      visible_active++;
+      if (item.cur_y < topmost_y) {
+        topmost_y = item.cur_y;
+      }
+    }
+  }
+
+  // 1. Telegram Desktop-style "Hide all" pill bar right above the topmost card (when >= 2 stacked)
+  if (hide_all_alpha_ > 0.02f && topmost_y < 1e8) {
+    const int bar_h = S(kHideAllH, scale);
+    const int bar_y = static_cast<int>(std::lround(topmost_y)) - S(kHideAllGap, scale) - bar_h;
+    hide_all_rect_ = {card_x, bar_y, card_x + card_w, bar_y + bar_h};
+
+    FillRoundRect(g,
+                  static_cast<Gdiplus::REAL>(card_x - 2),
+                  static_cast<Gdiplus::REAL>(bar_y + 2),
+                  static_cast<Gdiplus::REAL>(card_w + 4),
+                  static_cast<Gdiplus::REAL>(bar_h + 4),
+                  static_cast<Gdiplus::REAL>(S(12, scale)),
+                  WithAlpha(Gdiplus::Color(70, 0, 0, 0), hide_all_alpha_));
+
+    const Gdiplus::Color bar_bg = WithAlpha(
+        hide_all_hovered_ ? Gdiplus::Color(250, 38, 38, 46) : Gdiplus::Color(246, 20, 20, 24),
+        hide_all_alpha_);
+    const Gdiplus::Color bar_bd = WithAlpha(
+        hide_all_hovered_ ? Gdiplus::Color(255, 86, 86, 100) : Gdiplus::Color(255, 48, 48, 58),
+        hide_all_alpha_);
+    FillRoundRect(g,
+                  static_cast<Gdiplus::REAL>(card_x) + 0.5f,
+                  static_cast<Gdiplus::REAL>(bar_y) + 0.5f,
+                  static_cast<Gdiplus::REAL>(card_w) - 1.0f,
+                  static_cast<Gdiplus::REAL>(bar_h) - 1.0f,
+                  static_cast<Gdiplus::REAL>(S(11, scale)),
+                  bar_bg,
+                  &bar_bd,
+                  1.0f);
+
+    Gdiplus::StringFormat center_fmt;
+    center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    Gdiplus::SolidBrush txt_brush(WithAlpha(
+        hide_all_hovered_ ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 224, 224, 232),
+        hide_all_alpha_));
+    Gdiplus::RectF bar_rf(static_cast<Gdiplus::REAL>(card_x), static_cast<Gdiplus::REAL>(bar_y),
+                          static_cast<Gdiplus::REAL>(card_w), static_cast<Gdiplus::REAL>(bar_h));
+    std::wstring hide_label = (visible_active >= 2)
+        ? (L"Hide all (" + std::to_wstring(visible_active) + L")")
+        : L"Hide all";
+    if (fonts_.toast_hide_all) {
+      g.DrawString(hide_label.c_str(), -1, fonts_.toast_hide_all.get(), bar_rf, &center_fmt, &txt_brush);
     }
   } else {
-    const double elapsed = now - toast_close_ms_;
-    const double t = elapsed / kToastOutMs;
-    if (t >= 1.0) {
-      KillTimer(toast_hwnd_, kToastAnimTimerId);
-      ShowWindow(toast_hwnd_, SW_HIDE);
-      return;
+    hide_all_rect_ = {0, 0, 0, 0};
+  }
+
+  // 2. Render each stacked notification card (oldest first, newest on top)
+  Gdiplus::StringFormat center_fmt;
+  center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+  center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+  for (auto& item : toasts_) {
+    const float a = std::clamp(item.alpha, 0.0f, 1.0f);
+    if (a <= 0.01f) continue;
+
+    const int cy = static_cast<int>(std::lround(item.cur_y));
+    item.card_rect = {card_x, cy, card_x + card_w, cy + card_h};
+    const bool card_hov = (toast_hovered_id_ == item.id);
+    const bool close_hov = (toast_close_hovered_id_ == item.id);
+
+    // 2-pass soft ambient drop shadow so card floats crisply over light & dark desktops
+    FillRoundRect(g,
+                  static_cast<Gdiplus::REAL>(card_x - 3),
+                  static_cast<Gdiplus::REAL>(cy + 3),
+                  static_cast<Gdiplus::REAL>(card_w + 6),
+                  static_cast<Gdiplus::REAL>(card_h + 6),
+                  static_cast<Gdiplus::REAL>(radius + 3),
+                  WithAlpha(Gdiplus::Color(46, 0, 0, 0), a));
+    FillRoundRect(g,
+                  static_cast<Gdiplus::REAL>(card_x - 1),
+                  static_cast<Gdiplus::REAL>(cy + 2),
+                  static_cast<Gdiplus::REAL>(card_w + 2),
+                  static_cast<Gdiplus::REAL>(card_h + 2),
+                  static_cast<Gdiplus::REAL>(radius + 1),
+                  WithAlpha(Gdiplus::Color(68, 0, 0, 0), a));
+
+    const Gdiplus::Color bg = WithAlpha(
+        card_hov ? Gdiplus::Color(252, 28, 28, 34) : Gdiplus::Color(248, 19, 19, 23), a);
+    const Gdiplus::Color accent = WithAlpha(
+        item.is_error ? Gdiplus::Color(255, 239, 68, 68) : Gdiplus::Color(255, 255, 255, 255), a);
+    const Gdiplus::Color border = WithAlpha(
+        item.is_error
+            ? Gdiplus::Color(230, 239, 68, 68)
+            : (card_hov ? Gdiplus::Color(255, 82, 82, 96) : Gdiplus::Color(255, 48, 48, 58)),
+        a);
+
+    Gdiplus::GraphicsPath card_path;
+    AddRoundRectPath(card_path,
+                     static_cast<Gdiplus::REAL>(card_x) + 0.5f,
+                     static_cast<Gdiplus::REAL>(cy) + 0.5f,
+                     static_cast<Gdiplus::REAL>(card_w) - 1.0f,
+                     static_cast<Gdiplus::REAL>(card_h) - 1.0f,
+                     static_cast<Gdiplus::REAL>(radius));
+
+    Gdiplus::SolidBrush bg_brush(bg);
+    g.FillPath(&bg_brush, &card_path);
+
+    // Subtle top edge highlight sheen
+    {
+      Gdiplus::GraphicsState st_top = g.Save();
+      g.SetClip(&card_path);
+      Gdiplus::Pen sheen_pen(WithAlpha(Gdiplus::Color(28, 255, 255, 255), a), 1.0f);
+      g.DrawLine(&sheen_pen, card_x + radius, cy + 1, card_x + card_w - radius, cy + 1);
+      g.Restore(st_top);
     }
-    const double ease = t * t * t;
-    const int cur_y = toast_target_y_ + static_cast<int>(std::lround(ease * slide_out_px));
-    const BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround((1.0 - ease) * 255.0)), 0, 255));
-    SetLayeredWindowAttributes(toast_hwnd_, 0, alpha, LWA_ALPHA);
-    SetWindowPos(toast_hwnd_, nullptr, toast_target_x_, cur_y, 0, 0,
-                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+
+    // Left circular avatar (real user PFP like Telegram Desktop, or sender initial fallback)
+    const int icon_x = card_x + pad;
+    const int icon_y = cy + (card_h - S(3, scale) - icon_sz) / 2;
+    const Gdiplus::Color badge_bg = WithAlpha(
+        item.is_error ? Gdiplus::Color(60, 239, 68, 68) : Gdiplus::Color(255, 34, 34, 42), a);
+    const Gdiplus::Color badge_bd = WithAlpha(
+        item.is_error ? Gdiplus::Color(190, 239, 68, 68) : Gdiplus::Color(255, 76, 76, 92), a);
+    Gdiplus::SolidBrush badge_brush(badge_bg);
+    Gdiplus::Pen badge_pen(badge_bd, 1.1f);
+    g.FillEllipse(&badge_brush, icon_x, icon_y, icon_sz, icon_sz);
+
+    if (!item.is_error && item.avatar_bmp && item.avatar_bmp->GetLastStatus() == Gdiplus::Ok) {
+      Gdiplus::GraphicsState av_st = g.Save();
+      Gdiplus::GraphicsPath av_clip;
+      av_clip.AddEllipse(static_cast<Gdiplus::REAL>(icon_x),
+                         static_cast<Gdiplus::REAL>(icon_y),
+                         static_cast<Gdiplus::REAL>(icon_sz),
+                         static_cast<Gdiplus::REAL>(icon_sz));
+      g.SetClip(&av_clip);
+      g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+
+      Gdiplus::ColorMatrix cm = {
+          1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+          0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+          0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+          0.0f, 0.0f, 0.0f, a,    0.0f,
+          0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+      };
+      Gdiplus::ImageAttributes img_attr;
+      img_attr.SetColorMatrix(&cm, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
+
+      Gdiplus::Rect dst_rc(icon_x, icon_y, icon_sz, icon_sz);
+      g.DrawImage(item.avatar_bmp.get(),
+                  dst_rc,
+                  0,
+                  0,
+                  static_cast<int>(item.avatar_bmp->GetWidth()),
+                  static_cast<int>(item.avatar_bmp->GetHeight()),
+                  Gdiplus::UnitPixel,
+                  &img_attr);
+      g.Restore(av_st);
+      g.DrawEllipse(&badge_pen, icon_x, icon_y, icon_sz, icon_sz);
+    } else {
+      g.DrawEllipse(&badge_pen, icon_x, icon_y, icon_sz, icon_sz);
+      std::wstring badge_char = item.is_error ? L"!" : L"B";
+      if (!item.is_error) {
+        for (wchar_t ch : item.title) {
+          if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9') || (ch >= 0x0600 && ch <= 0x06FF)) {
+            if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
+            badge_char = std::wstring(1, ch);
+            break;
+          }
+        }
+      }
+      Gdiplus::SolidBrush accent_brush(accent);
+      Gdiplus::RectF badge_rc(static_cast<Gdiplus::REAL>(icon_x),
+                              static_cast<Gdiplus::REAL>(icon_y),
+                              static_cast<Gdiplus::REAL>(icon_sz),
+                              static_cast<Gdiplus::REAL>(icon_sz));
+      if (fonts_.toast_badge) {
+        g.DrawString(badge_char.c_str(), -1, fonts_.toast_badge.get(), badge_rc, &center_fmt, &accent_brush);
+      }
+    }
+    if (!item.is_error) {
+      const int dot_sz = S(10, scale);
+      const int dot_x = icon_x + icon_sz - dot_sz + S(1, scale);
+      const int dot_y = icon_y + icon_sz - dot_sz + S(1, scale);
+      Gdiplus::SolidBrush dot_ring(bg);
+      Gdiplus::SolidBrush dot_fill(WithAlpha(Gdiplus::Color(255, 34, 197, 94), a));
+      g.FillEllipse(&dot_ring, dot_x - 2, dot_y - 2, dot_sz + 4, dot_sz + 4);
+      g.FillEllipse(&dot_fill, dot_x, dot_y, dot_sz, dot_sz);
+    }
+
+    // Close button (top-right)
+    item.close_rect = {
+        card_x + card_w - pad - close_sz,
+        cy + S(11, scale),
+        card_x + card_w - pad,
+        cy + S(11, scale) + close_sz};
+    if (close_hov) {
+      FillRoundRect(g,
+                    static_cast<Gdiplus::REAL>(item.close_rect.left),
+                    static_cast<Gdiplus::REAL>(item.close_rect.top),
+                    static_cast<Gdiplus::REAL>(close_sz),
+                    static_cast<Gdiplus::REAL>(close_sz),
+                    static_cast<Gdiplus::REAL>(S(7, scale)),
+                    WithAlpha(Gdiplus::Color(255, 54, 54, 66), a));
+    }
+    Gdiplus::SolidBrush muted_brush(WithAlpha(Gdiplus::Color(255, 146, 146, 162), a));
+    Gdiplus::SolidBrush close_brush(WithAlpha(
+        close_hov ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 146, 146, 162), a));
+    Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(item.close_rect.left),
+                            static_cast<Gdiplus::REAL>(item.close_rect.top),
+                            static_cast<Gdiplus::REAL>(close_sz),
+                            static_cast<Gdiplus::REAL>(close_sz));
+    if (fonts_.toast_close) {
+      g.DrawString(L"\u2715", -1, fonts_.toast_close.get(), close_rf, &center_fmt, &close_brush);
+    }
+
+    // Text region
+    const int text_x = icon_x + icon_sz + S(12, scale);
+    const int text_w = (card_x + card_w) - text_x - pad - close_sz - S(6, scale);
+
+    const bool title_rtl = ContainsRtlChars(item.title);
+    Gdiplus::Font* title_font = title_rtl ? fonts_.toast_title_fa.get() : fonts_.toast_title_en.get();
+    Gdiplus::SolidBrush white_brush(WithAlpha(Gdiplus::Color(255, 255, 255, 255), a));
+    Gdiplus::StringFormat title_fmt;
+    title_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    title_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
+                             (title_rtl ? Gdiplus::StringFormatFlagsDirectionRightToLeft : 0));
+    if (title_rtl) title_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+
+    const int time_w = S(42, scale);
+    Gdiplus::RectF title_rc(static_cast<Gdiplus::REAL>(text_x),
+                            static_cast<Gdiplus::REAL>(cy + S(13, scale)),
+                            static_cast<Gdiplus::REAL>(text_w - time_w),
+                            static_cast<Gdiplus::REAL>(S(22, scale)));
+    if (title_font) {
+      g.DrawString(item.title.c_str(), -1, title_font, title_rc, &title_fmt, &white_brush);
+    }
+
+    Gdiplus::StringFormat right_fmt;
+    right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+    Gdiplus::RectF time_rc(static_cast<Gdiplus::REAL>(text_x + text_w - time_w),
+                           static_cast<Gdiplus::REAL>(cy + S(15, scale)),
+                           static_cast<Gdiplus::REAL>(time_w),
+                           static_cast<Gdiplus::REAL>(S(18, scale)));
+    if (fonts_.toast_time) {
+      g.DrawString(item.time_text.c_str(), -1, fonts_.toast_time.get(), time_rc, &right_fmt, &muted_brush);
+    }
+
+    // Body (2-line wrapped, RTL-aware)
+    const bool body_rtl = ContainsRtlChars(item.body);
+    Gdiplus::Font* body_font = body_rtl ? fonts_.toast_body_fa.get() : fonts_.toast_body_en.get();
+    Gdiplus::SolidBrush sec_brush(WithAlpha(Gdiplus::Color(255, 196, 196, 208), a));
+    Gdiplus::StringFormat body_fmt;
+    body_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisWord);
+    if (body_rtl) {
+      body_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsDirectionRightToLeft);
+      body_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
+    }
+    Gdiplus::RectF body_rc(static_cast<Gdiplus::REAL>(text_x),
+                           static_cast<Gdiplus::REAL>(cy + S(37, scale)),
+                           static_cast<Gdiplus::REAL>(text_w + close_sz),
+                           static_cast<Gdiplus::REAL>(S(42, scale)));
+    if (body_font) {
+      g.DrawString(item.body.c_str(), -1, body_font, body_rc, &body_fmt, &sec_brush);
+    }
+
+    // Bottom progress bar clipped cleanly inside card rounded rect
+    double remain = 1.0 - (item.hold_elapsed_ms / kToastHoldMs);
+    remain = std::clamp(remain, 0.0, 1.0);
+    const int bar_h = std::max(2, S(2, scale));
+    const int bar_w = static_cast<int>(std::lround(static_cast<double>(card_w) * remain));
+    if (bar_w > 0) {
+      Gdiplus::GraphicsState st = g.Save();
+      g.SetClip(&card_path);
+      Gdiplus::SolidBrush bar_brush(WithAlpha(
+          item.is_error ? Gdiplus::Color(220, 239, 68, 68) : Gdiplus::Color(210, 255, 255, 255), a));
+      g.FillRectangle(&bar_brush, card_x, cy + card_h - bar_h, bar_w, bar_h);
+      g.Restore(st);
+    }
+
+    // Crisp 1px rounded card border on top
+    Gdiplus::Pen border_pen(border, 1.0f);
+    g.DrawPath(&border_pen, &card_path);
   }
 }
 
@@ -567,57 +1136,67 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       break;
     case WM_ERASEBKGND:
       return 1;
-    case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC hdc = BeginPaint(hwnd, &ps);
-      RECT rc;
-      GetClientRect(hwnd, &rc);
-      int w = rc.right - rc.left;
-      int h = rc.bottom - rc.top;
-      if (w > 0 && h > 0) {
-        HDC mem_dc = CreateCompatibleDC(hdc);
-        if (mem_dc) {
-          HBITMAP mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-          if (mem_bmp) {
-            HGDIOBJ old_bmp = SelectObject(mem_dc, mem_bmp);
-            PaintToast(mem_dc, w, h);
-            BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-            SelectObject(mem_dc, old_bmp);
-            DeleteObject(mem_bmp);
-          }
-          DeleteDC(mem_dc);
-        }
-      }
-      EndPaint(hwnd, &ps);
-      return 0;
-    }
     case WM_MOUSEMOVE: {
       int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
       int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
-      bool close_hov = PointInRect(x, y, toast_close_rect_);
-      if (!toast_hovered_ || close_hov != toast_close_hovered_) {
-        toast_hovered_ = true;
-        toast_close_hovered_ = close_hov;
+      bool hide_hov = (hide_all_alpha_ > 0.2f) && PointInRect(x, y, hide_all_rect_);
+      int card_id = 0;
+      int close_id = 0;
+      if (!hide_hov) {
+        for (int i = static_cast<int>(toasts_.size()) - 1; i >= 0; --i) {
+          const auto& item = toasts_[static_cast<size_t>(i)];
+          if (item.closing) continue;
+          if (PointInRect(x, y, item.card_rect)) {
+            card_id = item.id;
+            if (PointInRect(x, y, item.close_rect)) {
+              close_id = item.id;
+            }
+            break;
+          }
+        }
+      }
+      bool any_hov = hide_hov || (card_id != 0);
+      if (any_hov != toast_stack_hovered_ ||
+          hide_hov != hide_all_hovered_ ||
+          card_id != toast_hovered_id_ ||
+          close_id != toast_close_hovered_id_) {
+        toast_stack_hovered_ = any_hov;
+        hide_all_hovered_ = hide_hov;
+        toast_hovered_id_ = card_id;
+        toast_close_hovered_id_ = close_id;
         TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&tme);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        RenderToastStackLayered();
       }
       return 0;
     }
     case WM_MOUSELEAVE:
-      toast_hovered_ = false;
-      toast_close_hovered_ = false;
+      toast_stack_hovered_ = false;
+      hide_all_hovered_ = false;
+      toast_hovered_id_ = 0;
+      toast_close_hovered_id_ = 0;
       toast_last_tick_ms_ = NowMs();
-      InvalidateRect(hwnd, nullptr, FALSE);
+      RenderToastStackLayered();
       return 0;
     case WM_LBUTTONUP: {
       int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
       int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
-      if (PointInRect(x, y, toast_close_rect_)) {
-        HideToast();
-      } else {
-        HideToast();
-        QueueActionToDart(hwnd, "onToastClicked", "open_app");
+      if (hide_all_alpha_ > 0.2f && PointInRect(x, y, hide_all_rect_)) {
+        DismissAllToasts();
+        return 0;
+      }
+      for (int i = static_cast<int>(toasts_.size()) - 1; i >= 0; --i) {
+        const auto& item = toasts_[static_cast<size_t>(i)];
+        if (item.closing) continue;
+        if (PointInRect(x, y, item.card_rect)) {
+          if (PointInRect(x, y, item.close_rect)) {
+            DismissToastById(item.id);
+          } else {
+            DismissToastById(item.id);
+            QueueActionToDart(hwnd, "onToastClicked", "open_app");
+          }
+          return 0;
+        }
       }
       return 0;
     }
@@ -625,147 +1204,6 @@ LRESULT BbblNativeOverlay::HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       break;
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
-  const float scale = GetDpiScale();
-  EnsureCachedFonts(scale);
-
-  Gdiplus::Graphics g(hdc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
-
-  // Pure BBBL monochrome Telegram Desktop-style dark notification card
-  const Gdiplus::Color bg = toast_hovered_
-      ? Gdiplus::Color(255, 32, 32, 38)
-      : Gdiplus::Color(255, 23, 23, 27);
-  const Gdiplus::Color accent = toast_is_error_
-      ? Gdiplus::Color(255, 239, 68, 68)
-      : Gdiplus::Color(255, 250, 250, 250);
-  const Gdiplus::Color border = toast_is_error_
-      ? Gdiplus::Color(220, 239, 68, 68)
-      : Gdiplus::Color(255, 42, 42, 50);
-
-  // Full background fill + clean 1px border
-  Gdiplus::SolidBrush bg_brush(bg);
-  g.FillRectangle(&bg_brush, 0, 0, w, h);
-  Gdiplus::Pen border_pen(border, 1.2f);
-  g.DrawRectangle(&border_pen, 0.6f, 0.6f, static_cast<Gdiplus::REAL>(w) - 1.2f,
-                  static_cast<Gdiplus::REAL>(h) - 1.2f);
-
-  // Telegram Desktop-style circular avatar/badge on the left
-  const int pad = S(14, scale);
-  const int icon_sz = S(44, scale);
-  const int icon_y = (h - S(3, scale) - icon_sz) / 2;
-  const Gdiplus::Color badge_bg = toast_is_error_
-      ? Gdiplus::Color(52, 239, 68, 68)
-      : Gdiplus::Color(255, 38, 38, 46);
-  const Gdiplus::Color badge_bd = toast_is_error_
-      ? Gdiplus::Color(180, 239, 68, 68)
-      : Gdiplus::Color(255, 62, 62, 74);
-  Gdiplus::SolidBrush badge_brush(badge_bg);
-  Gdiplus::Pen badge_pen(badge_bd, 1.0f);
-  g.FillEllipse(&badge_brush, pad, icon_y, icon_sz, icon_sz);
-  g.DrawEllipse(&badge_pen, pad, icon_y, icon_sz, icon_sz);
-
-  Gdiplus::SolidBrush accent_brush(accent);
-  Gdiplus::StringFormat center_fmt;
-  center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  center_fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  Gdiplus::RectF badge_rc(static_cast<Gdiplus::REAL>(pad),
-                          static_cast<Gdiplus::REAL>(icon_y),
-                          static_cast<Gdiplus::REAL>(icon_sz),
-                          static_cast<Gdiplus::REAL>(icon_sz));
-  g.DrawString(toast_is_error_ ? L"!" : L"B", -1, fonts_.toast_badge.get(), badge_rc, &center_fmt, &accent_brush);
-
-  // Close button (top-right, pure monochrome hover)
-  const int close_sz = S(22, scale);
-  toast_close_rect_ = {w - pad - close_sz, S(10, scale), w - pad, S(10, scale) + close_sz};
-  if (toast_close_hovered_) {
-    Gdiplus::Color hov(255, 48, 48, 58);
-    FillRoundRect(g,
-                  static_cast<Gdiplus::REAL>(toast_close_rect_.left),
-                  static_cast<Gdiplus::REAL>(toast_close_rect_.top),
-                  static_cast<Gdiplus::REAL>(close_sz),
-                  static_cast<Gdiplus::REAL>(close_sz),
-                  static_cast<Gdiplus::REAL>(S(6, scale)),
-                  hov);
-  }
-  Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 138, 138, 152));
-  Gdiplus::SolidBrush close_brush(toast_close_hovered_
-      ? Gdiplus::Color(255, 250, 250, 250)
-      : Gdiplus::Color(255, 138, 138, 152));
-  Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(toast_close_rect_.left),
-                          static_cast<Gdiplus::REAL>(toast_close_rect_.top),
-                          static_cast<Gdiplus::REAL>(close_sz),
-                          static_cast<Gdiplus::REAL>(close_sz));
-  g.DrawString(L"\u2715", -1, fonts_.toast_close.get(), close_rf, &center_fmt, &close_brush);
-
-  // Text region
-  const int text_x = pad + icon_sz + S(12, scale);
-  const int text_w = w - text_x - pad - close_sz - S(6, scale);
-
-  // Title + timestamp
-  const bool title_rtl = ContainsRtlChars(toast_title_);
-  Gdiplus::Font* title_font = title_rtl
-      ? fonts_.toast_title_fa.get()
-      : fonts_.toast_title_en.get();
-  Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 250, 250, 250));
-  Gdiplus::StringFormat title_fmt;
-  title_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-  title_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap |
-                           (title_rtl ? Gdiplus::StringFormatFlagsDirectionRightToLeft : 0));
-  if (title_rtl) {
-    title_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
-  }
-
-  const int time_w = S(42, scale);
-  Gdiplus::RectF title_rc(static_cast<Gdiplus::REAL>(text_x),
-                          static_cast<Gdiplus::REAL>(S(13, scale)),
-                          static_cast<Gdiplus::REAL>(text_w - time_w),
-                          static_cast<Gdiplus::REAL>(S(22, scale)));
-  g.DrawString(toast_title_.c_str(), -1, title_font, title_rc, &title_fmt, &white_brush);
-
-  Gdiplus::StringFormat right_fmt;
-  right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
-  Gdiplus::RectF time_rc(static_cast<Gdiplus::REAL>(text_x + text_w - time_w),
-                         static_cast<Gdiplus::REAL>(S(15, scale)),
-                         static_cast<Gdiplus::REAL>(time_w),
-                         static_cast<Gdiplus::REAL>(S(18, scale)));
-  g.DrawString(toast_time_.c_str(), -1, fonts_.toast_time.get(), time_rc, &right_fmt, &muted_brush);
-
-  // Body (2-line wrapped, proper RTL right-alignment for Persian & LTR for English)
-  const bool body_rtl = ContainsRtlChars(toast_body_);
-  Gdiplus::Font* body_font = body_rtl
-      ? fonts_.toast_body_fa.get()
-      : fonts_.toast_body_en.get();
-  Gdiplus::SolidBrush sec_brush(Gdiplus::Color(255, 168, 168, 180));
-  Gdiplus::StringFormat body_fmt;
-  body_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisWord);
-  if (body_rtl) {
-    body_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsDirectionRightToLeft);
-    body_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
-  }
-  Gdiplus::RectF body_rc(static_cast<Gdiplus::REAL>(text_x),
-                         static_cast<Gdiplus::REAL>(S(37, scale)),
-                         static_cast<Gdiplus::REAL>(text_w + close_sz),
-                         static_cast<Gdiplus::REAL>(S(44, scale)));
-  g.DrawString(toast_body_.c_str(), -1, body_font, body_rc, &body_fmt, &sec_brush);
-
-  // Razor-thin bottom progress bar (pauses cleanly when hovered)
-  double remain = 1.0 - (toast_hold_elapsed_ms_ / kToastHoldMs);
-  if (remain < 0.0) remain = 0.0;
-  if (remain > 1.0) remain = 1.0;
-  const int bar_h = std::max(2, S(2, scale));
-  const int bar_w = static_cast<int>(std::lround(static_cast<double>(w) * remain));
-  if (bar_w > 0) {
-    Gdiplus::SolidBrush bar_brush(toast_is_error_
-        ? Gdiplus::Color(220, 239, 68, 68)
-        : Gdiplus::Color(200, 250, 250, 250));
-    g.FillRectangle(&bar_brush, 0, h - bar_h, bar_w, bar_h);
-  }
 }
 
 // ============================================================================
@@ -1020,7 +1458,7 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+  g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
   const Gdiplus::Color bg(255, 10, 10, 13);
   const Gdiplus::Color card_bg(255, 18, 18, 22);

@@ -210,6 +210,7 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
           body: toast.message,
           timeText: BbblFormatters.formatMessageTime(toast.timestamp),
           isError: toast.isError,
+          avatarData: toast.senderAvatar,
         );
       }
     }
@@ -253,6 +254,26 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   }
 
   @override
+  void onWindowFocus() {
+    widget.controller.setWindowActive(true);
+  }
+
+  @override
+  void onWindowBlur() {
+    widget.controller.setWindowActive(false);
+  }
+
+  @override
+  void onWindowMinimize() {
+    widget.controller.setWindowActive(false);
+  }
+
+  @override
+  void onWindowRestore() {
+    widget.controller.setWindowActive(true);
+  }
+
+  @override
   Future<void> onTrayIconMouseDown() async {
     await _toggleNativeTrayPopover();
   }
@@ -275,6 +296,7 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
   }
 
   Future<void> _hideToTray() async {
+    widget.controller.setWindowActive(false);
     await windowManager.hide();
     await windowManager.setSkipTaskbar(true);
   }
@@ -286,6 +308,7 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     }
     await windowManager.show();
     await windowManager.focus();
+    widget.controller.setWindowActive(true);
   }
 
   Future<void> _quitCompletely() async {

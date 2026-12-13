@@ -16,22 +16,26 @@ typedef _PlaySoundWDart = int Function(
 );
 
 /// BBBL custom notification audio engine.
-/// Never invokes the default Windows Action Center toast; visual notifications
-/// are rendered exclusively by BBBL's Telegram Desktop-style floating toast card.
 /// Plays bundled `assets/sounds/notify_message.wav` and `notify_nudge.wav` directly
-/// from native memory via Win32 `winmm.dll` `PlaySoundW`.
+/// from native memory via Win32 `winmm.dll` `PlaySoundW` with safe shutdown cleanup.
 class NotificationService {
   static const int _sndAsync = 0x0001;
   static const int _sndNoDefault = 0x0002;
   static const int _sndMemory = 0x0004;
 
   bool _initialized = false;
+  bool _disposed = false;
   Pointer<Uint8>? _msgSoundPtr;
   Pointer<Uint8>? _nudgeSoundPtr;
+  _PlaySoundWDart? _playSoundW;
 
   Future<void> initialize() async {
-    if (_initialized) return;
+    if (_initialized || _disposed) return;
     if (Platform.isWindows) {
+      try {
+        final winmm = DynamicLibrary.open('winmm.dll');
+        _playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
+      } catch (_) {}
       await _preloadSounds();
     }
     _initialized = true;
@@ -40,11 +44,15 @@ class NotificationService {
   Future<void> _preloadSounds() async {
     try {
       final msgData = await rootBundle.load('assets/sounds/notify_message.wav');
-      _msgSoundPtr = _copyToNative(msgData.buffer.asUint8List());
+      if (!_disposed) {
+        _msgSoundPtr = _copyToNative(msgData.buffer.asUint8List());
+      }
     } catch (_) {}
     try {
       final nudgeData = await rootBundle.load('assets/sounds/notify_nudge.wav');
-      _nudgeSoundPtr = _copyToNative(nudgeData.buffer.asUint8List());
+      if (!_disposed) {
+        _nudgeSoundPtr = _copyToNative(nudgeData.buffer.asUint8List());
+      }
     } catch (_) {}
   }
 
@@ -54,30 +62,34 @@ class NotificationService {
     return ptr;
   }
 
-  /// Plays BBBL's custom crystalline chime without triggering Windows' default grey toast.
   Future<void> showSystemToast({
     required String title,
     required String body,
     bool playSound = true,
     bool urgent = false,
   }) async {
+    if (_disposed) return;
     if (!_initialized) await initialize();
     if (playSound) playChime(urgent: urgent);
   }
 
-  /// Plays BBBL's custom crystalline chime asynchronously with zero lag.
   void playChime({bool urgent = false}) {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows || _disposed) return;
     try {
+      final playFn = _playSoundW;
       final ptr = urgent ? (_nudgeSoundPtr ?? _msgSoundPtr) : _msgSoundPtr;
-      if (ptr == null) return;
-      final winmm = DynamicLibrary.open('winmm.dll');
-      final playSoundW = winmm.lookupFunction<_PlaySoundWNative, _PlaySoundWDart>('PlaySoundW');
-      playSoundW(ptr.cast<Void>(), 0, _sndMemory | _sndAsync | _sndNoDefault);
+      if (playFn == null || ptr == null) return;
+      playFn(ptr.cast<Void>(), 0, _sndMemory | _sndAsync | _sndNoDefault);
     } catch (_) {}
   }
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    // Stop any async audio playback BEFORE freeing native memory buffers
+    try {
+      _playSoundW?.call(nullptr, 0, 0);
+    } catch (_) {}
     if (_msgSoundPtr != null) {
       calloc.free(_msgSoundPtr!);
       _msgSoundPtr = null;

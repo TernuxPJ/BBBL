@@ -18,7 +18,8 @@ using std::max;
 
 /// Independent native Win32 floating windows for:
 /// 1) OryvexVPN-style taskbar system tray popover (never touches or closes main BBBL window)
-/// 2) Telegram Desktop-style bottom-right floating notification (works even when BBBL is minimized/in tray)
+/// 2) Telegram Desktop-style bottom-right stacked notifications (up to 3 cards + "Hide all" bar,
+///    32-bit per-pixel alpha UpdateLayeredWindow, 120Hz QPC smooth animations, hover-to-pause)
 class BbblNativeOverlay {
  public:
   explicit BbblNativeOverlay(flutter::BinaryMessenger* messenger);
@@ -27,7 +28,8 @@ class BbblNativeOverlay {
   void ShowToast(const std::wstring& title,
                  const std::wstring& body,
                  const std::wstring& time_text,
-                 bool is_error);
+                 bool is_error,
+                 const std::string& avatar_data = "");
   void HideToast();
 
   struct TrayState {
@@ -49,6 +51,24 @@ class BbblNativeOverlay {
     RECT rect;
   };
 
+  struct ToastItem {
+    int id = 0;
+    std::wstring title;
+    std::wstring body;
+    std::wstring time_text;
+    bool is_error = false;
+    bool closing = false;
+    double created_ms = 0.0;
+    double close_ms = 0.0;
+    double hold_elapsed_ms = 0.0;
+    double cur_y = 0.0;
+    double target_y = 0.0;
+    float alpha = 0.0f;
+    RECT card_rect = {0, 0, 0, 0};
+    RECT close_rect = {0, 0, 0, 0};
+    std::unique_ptr<Gdiplus::Bitmap> avatar_bmp;
+  };
+
   struct CachedFonts {
     float scale = 0.0f;
     // Tray fonts
@@ -67,6 +87,7 @@ class BbblNativeOverlay {
     std::unique_ptr<Gdiplus::Font> toast_time;       // Geist Mono Regular
     std::unique_ptr<Gdiplus::Font> toast_body_en;    // Geist Regular
     std::unique_ptr<Gdiplus::Font> toast_body_fa;    // Vazirmatn Regular
+    std::unique_ptr<Gdiplus::Font> toast_hide_all;   // Geist Medium
 
     void Reset() {
       tray_title.reset();
@@ -83,6 +104,7 @@ class BbblNativeOverlay {
       toast_time.reset();
       toast_body_en.reset();
       toast_body_fa.reset();
+      toast_hide_all.reset();
       scale = 0.0f;
     }
   };
@@ -101,11 +123,15 @@ class BbblNativeOverlay {
   void DrainPendingActions();
   void ApplyOptimisticTrayAction(const std::string& action);
 
-  // Toast window
+  // Stacked Toast window (UpdateLayeredWindow 32-bit ARGB)
   static LRESULT CALLBACK ToastWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
   LRESULT HandleToastMsg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
-  void PaintToast(HDC hdc, int w, int h);
+  void LayoutToastTargets(float scale);
+  void RenderToastStackLayered();
+  void PaintToastStack(Gdiplus::Graphics& g, int w, int h, float scale);
   void TickToastAnimation();
+  void DismissToastById(int id);
+  void DismissAllToasts();
 
   // Tray popover window
   static LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
@@ -120,26 +146,21 @@ class BbblNativeOverlay {
   std::vector<std::pair<std::string, std::string>> pending_actions_;
   bool draining_actions_ = false;
 
-  // Toast state (high-resolution QPC clock + Telegram Desktop smooth bottom-up slide + hover-to-pause)
+  // Stacked Toast state (up to 3 visible cards + Telegram Desktop "Hide all" bar)
   HWND toast_hwnd_ = nullptr;
-  std::wstring toast_title_;
-  std::wstring toast_body_;
-  std::wstring toast_time_;
-  bool toast_is_error_ = false;
-  bool toast_closing_ = false;
-  bool toast_close_hovered_ = false;
-  bool toast_hovered_ = false;
-  bool toast_settled_ = false;
-  double toast_start_ms_ = 0.0;
-  double toast_close_ms_ = 0.0;
+  std::vector<ToastItem> toasts_;
+  int next_toast_id_ = 1;
+  bool toast_stack_hovered_ = false;
+  int toast_hovered_id_ = 0;
+  int toast_close_hovered_id_ = 0;
+  bool hide_all_hovered_ = false;
+  float hide_all_alpha_ = 0.0f;
+  RECT hide_all_rect_ = {0, 0, 0, 0};
   double toast_last_tick_ms_ = 0.0;
-  double toast_hold_elapsed_ms_ = 0.0;
-  double toast_last_bar_paint_ms_ = 0.0;
-  int toast_target_x_ = 0;
-  int toast_target_y_ = 0;
-  int toast_w_ = 368;
-  int toast_h_ = 96;
-  RECT toast_close_rect_ = {0, 0, 0, 0};
+  int toast_win_x_ = 0;
+  int toast_win_y_ = 0;
+  int toast_win_w_ = 368;
+  int toast_win_h_ = 360;
 
   // Tray popover state
   HWND tray_hwnd_ = nullptr;

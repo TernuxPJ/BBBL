@@ -175,12 +175,21 @@ class ProxyService {
     Object? lastError;
     for (final proxy in candidates) {
       try {
-        return await _httpGetViaProxy(
+        final res = await _httpGetViaProxy(
           uri,
           proxy,
           headers: headers,
           timeout: timeout,
         );
+        if (settings.autoSwitch &&
+            proxy.type == ProxyType.cfCleanIp &&
+            (res.statusCode == 403 || res.statusCode >= 500)) {
+          lastError = SocketException(
+            'CF IP ${proxy.address} returned HTTP ${res.statusCode}',
+          );
+          continue;
+        }
+        return res;
       } catch (e) {
         lastError = e;
         if (!settings.autoSwitch) rethrow;
@@ -551,7 +560,8 @@ class ProxyService {
           'Connection: Upgrade\r\n'
           'Sec-WebSocket-Key: $wsKey\r\n'
           'Sec-WebSocket-Version: 13\r\n'
-          'User-Agent: BBBL-Desktop\r\n'
+          'Origin: https://$hostHeader\r\n'
+          'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n'
           '\r\n';
 
       await _rawWriteAll(transport, utf8.encode(upgradeReq));
@@ -610,7 +620,7 @@ class ProxyService {
       final reqBuf = StringBuffer(
         'GET ${reqPath.isEmpty ? "/" : reqPath} HTTP/1.1\r\n'
         'Host: $hostHeader\r\n'
-        'User-Agent: BBBL-Desktop\r\n'
+        'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n'
         'Accept: */*\r\n'
         'Connection: close\r\n',
       );

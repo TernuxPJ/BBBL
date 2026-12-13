@@ -58,7 +58,7 @@ class _ChatPanelState extends State<ChatPanel> {
   Timer? _recordTicker;
   StreamSubscription<double>? _levelSub;
   StreamSubscription<VoicePlaybackState>? _playbackSub;
-  VoicePlaybackState _playback = const VoicePlaybackState();
+  final ValueNotifier<VoicePlaybackState> _playbackNotifier = ValueNotifier<VoicePlaybackState>(const VoicePlaybackState());
 
   Timer? _typingStopTimer;
   bool _sentTypingTrue = false;
@@ -68,7 +68,7 @@ class _ChatPanelState extends State<ChatPanel> {
   @override
   void initState() {
     super.initState();
-    _playback = widget.controller.audioStt.playbackState;
+    _playbackNotifier.value = widget.controller.audioStt.playbackState;
     _levelSub = widget.controller.audioStt.levelStream.listen((lvl) {
       if (mounted && _isRecordingVoice) {
         setState(() {
@@ -79,7 +79,7 @@ class _ChatPanelState extends State<ChatPanel> {
     });
     _scrollCtrl.addListener(_onScrollChanged);
     _playbackSub = widget.controller.audioStt.playbackStream.listen((st) {
-      if (mounted) setState(() => _playback = st);
+      if (mounted) _playbackNotifier.value = st;
     });
   }
 
@@ -87,6 +87,7 @@ class _ChatPanelState extends State<ChatPanel> {
   void dispose() {
     _levelSub?.cancel();
     _playbackSub?.cancel();
+    _playbackNotifier.dispose();
     _recordTicker?.cancel();
     _typingStopTimer?.cancel();
     _inputCtrl.dispose();
@@ -113,7 +114,6 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   void _onInputChanged(String val) {
-    setState(() {});
     if (_editingMessage != null) return;
     if (val.trim().isNotEmpty) {
       if (!_sentTypingTrue) {
@@ -140,7 +140,7 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   void _startEdit(ChatMessage msg) {
-    if (!msg.hasText || msg.hasAudio) return;
+    if (!msg.hasText || msg.hasAudio || msg.hasFile) return;
     setState(() {
       _replyingTo = null;
       _editingMessage = msg;
@@ -221,6 +221,99 @@ class _ChatPanelState extends State<ChatPanel> {
     } catch (e) {
       widget.controller.showToast(
         title: 'Photo Picker Error',
+        message: '$e',
+        isError: true,
+      );
+    }
+  }
+
+  static const int _maxFileBytes = 650 * 1024; // 650 KB raw (~867 KB base64, safely under 1 MiB WS frame limit)
+
+  static String _guessMimeType(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    final ext = (dot >= 0 && dot < fileName.length - 1)
+        ? fileName.substring(dot + 1).toLowerCase()
+        : '';
+    return switch (ext) {
+      'pdf' => 'application/pdf',
+      'txt' || 'log' || 'md' => 'text/plain',
+      'csv' => 'text/csv',
+      'json' => 'application/json',
+      'xml' => 'application/xml',
+      'zip' => 'application/zip',
+      'rar' => 'application/vnd.rar',
+      '7z' => 'application/x-7z-compressed',
+      'gz' || 'tar' => 'application/gzip',
+      'png' => 'image/png',
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'webp' => 'image/webp',
+      'gif' => 'image/gif',
+      'svg' => 'image/svg+xml',
+      'mp3' => 'audio/mpeg',
+      'wav' => 'audio/wav',
+      'ogg' => 'audio/ogg',
+      'mp4' => 'video/mp4',
+      'doc' => 'application/msword',
+      'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'xls' => 'application/vnd.ms-excel',
+      'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'ppt' => 'application/vnd.ms-powerpoint',
+      'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      _ => 'application/octet-stream',
+    };
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final picked = result.files.first;
+      final path = picked.path;
+      if (path == null) return;
+
+      final file = File(path);
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        widget.controller.showToast(
+          title: 'File Error',
+          message: 'Cannot send an empty file.',
+          isError: true,
+        );
+        return;
+      }
+      if (bytes.length > _maxFileBytes) {
+        widget.controller.showToast(
+          title: 'File Too Large',
+          message:
+              'Max file size is 650 KB (selected: ${BbblFormatters.formatBytes(bytes.length)}).',
+          isError: true,
+        );
+        return;
+      }
+
+      final fileName = picked.name.trim().isNotEmpty
+          ? picked.name.trim()
+          : path.split(Platform.pathSeparator).last;
+      final mime = _guessMimeType(fileName);
+      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      final reply = _replyingTo;
+      if (reply != null) {
+        setState(() => _replyingTo = null);
+      }
+      widget.controller.sendFileMessage(
+        fileName: fileName,
+        fileSizeBytes: bytes.length,
+        mimeType: mime,
+        fileDataUri: dataUri,
+        replyTo: reply,
+      );
+      _scrollToBottom();
+    } catch (e) {
+      widget.controller.showToast(
+        title: 'File Picker Error',
         message: '$e',
         isError: true,
       );
@@ -351,18 +444,25 @@ class _ChatPanelState extends State<ChatPanel> {
       if (commaIdx < 0) return;
       final bytes = base64Decode(raw.substring(commaIdx + 1));
       final isAudio = msg.hasAudio;
+      final isFile = msg.hasFile;
       final defaultName = isAudio
           ? 'BBBL_voice_${msg.timestamp.millisecondsSinceEpoch}.wav'
-          : 'BBBL_photo_${msg.timestamp.millisecondsSinceEpoch}.jpg';
+          : (isFile
+              ? (msg.fileName.isNotEmpty
+                  ? msg.fileName
+                  : 'BBBL_file_${msg.timestamp.millisecondsSinceEpoch}')
+              : 'BBBL_photo_${msg.timestamp.millisecondsSinceEpoch}.jpg');
 
       final savePath = await FilePicker.platform.saveFile(
-        dialogTitle: isAudio ? 'Save Voice Message' : 'Save Photo',
+        dialogTitle: isAudio
+            ? 'Save Voice Message'
+            : (isFile ? 'Save File' : 'Save Photo'),
         fileName: defaultName,
       );
       if (savePath == null || savePath.trim().isEmpty) return;
       await File(savePath).writeAsBytes(bytes);
       widget.controller.showToast(
-        title: isAudio ? 'Voice Saved' : 'Photo Saved',
+        title: isAudio ? 'Voice Saved' : (isFile ? 'File Saved' : 'Photo Saved'),
         message: 'Saved to $savePath',
       );
     } catch (e) {
@@ -449,7 +549,9 @@ class _ChatPanelState extends State<ChatPanel> {
           title: Text(
             msg.hasAudio
                 ? 'Delete voice message?'
-                : (msg.hasImage ? 'Delete photo?' : 'Delete message?'),
+                : (msg.hasFile
+                    ? 'Delete file?'
+                    : (msg.hasImage ? 'Delete photo?' : 'Delete message?')),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -565,8 +667,9 @@ class _ChatPanelState extends State<ChatPanel> {
         const PopupMenuItem(value: 'reply', child: Text('Reply')),
         if (msg.hasText) const PopupMenuItem(value: 'copy', child: Text('Copy text')),
         if (msg.hasImage) const PopupMenuItem(value: 'download', child: Text('Download photo')),
+        if (msg.hasFile) const PopupMenuItem(value: 'download', child: Text('Download file')),
         if (msg.hasAudio) const PopupMenuItem(value: 'download', child: Text('Download voice (.wav)')),
-        if (isMe && msg.hasText && !msg.hasAudio)
+        if (isMe && msg.hasText && !msg.hasAudio && !msg.hasFile)
           const PopupMenuItem(value: 'edit', child: Text('Edit message')),
         PopupMenuItem(value: 'pin', child: Text(msg.pinned ? 'Unpin message' : 'Pin message')),
         const PopupMenuItem(
@@ -933,13 +1036,14 @@ class _ChatPanelState extends State<ChatPanel> {
                       )
                     : Stack(
                         children: [
-                          SelectionArea(
-                            child: ListView.builder(
+                          ListView.builder(
                               key: const PageStorageKey<String>('bbbl_chat_feed'),
                               controller: _scrollCtrl,
                               reverse: true,
                               physics: const ClampingScrollPhysics(),
-                              cacheExtent: 1200,
+                              cacheExtent: 480,
+                              addRepaintBoundaries: true,
+                              addAutomaticKeepAlives: false,
                               padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                               itemCount: visibleMessages.length,
                               itemBuilder: (ctx, idx) {
@@ -958,7 +1062,9 @@ class _ChatPanelState extends State<ChatPanel> {
                                     !msg.hasReply &&
                                     msg.timestamp.difference(prev.timestamp).inMinutes < 5;
 
-                                final row = _DiscordMessageRow(
+                                final row = RepaintBoundary(
+                                  key: ValueKey<String>('rb_${msg.id}'),
+                                  child: _DiscordMessageRow(
                                   key: ValueKey<String>(msg.id),
                                   msg: msg,
                                   isMe: msg.senderId == c.settings.userId,
@@ -967,7 +1073,7 @@ class _ChatPanelState extends State<ChatPanel> {
                                   avatarData: msg.senderId == c.settings.userId
                                       ? c.settings.avatarData
                                       : friend?.avatarData,
-                                  playback: _playback,
+                                  playbackNotifier: _playbackNotifier,
                                   onToggleVoice: () => c.audioStt.togglePlayVoiceNote(
                                     messageId: msg.id,
                                     dataUri: msg.imageData!,
@@ -983,6 +1089,7 @@ class _ChatPanelState extends State<ChatPanel> {
                                   onReact: (emoji) => c.reactMessage(messageId: msg.id, emoji: emoji),
                                   onPickReaction: () => _openReactionEmojiPicker(msg),
                                   onContextMenu: (pos) => _showMessageContextMenu(msg, pos),
+                                ),
                                 );
 
                                 if (!showDateHeader) return row;
@@ -996,7 +1103,6 @@ class _ChatPanelState extends State<ChatPanel> {
                                 );
                               },
                             ),
-                          ),
                           if (_showJumpToBottom)
                             Positioned(
                               right: 18,
@@ -1231,10 +1337,13 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   Widget _buildComposerBar(AppController c) {
-    final canSend = _inputCtrl.text.trim().isNotEmpty || _stagedImageDataUri != null;
-    final dir = TextDirectionHelper.detectDirection(_inputCtrl.text);
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _inputCtrl,
+      builder: (context, textVal, _) {
+        final canSend = textVal.text.trim().isNotEmpty || _stagedImageDataUri != null;
+        final dir = TextDirectionHelper.detectDirection(textVal.text);
 
-    return Container(
+        return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
         color: BbblColors.surfaceElevated,
@@ -1249,6 +1358,30 @@ class _ChatPanelState extends State<ChatPanel> {
               tooltip: 'Attach Photo',
               onTap: _pickPhoto,
               size: 36,
+            ),
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Attach File (max 650 KB)',
+              child: InkWell(
+                onTap: _pickFile,
+                borderRadius: BorderRadius.circular(8),
+                splashFactory: NoSplash.splashFactory,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: BbblColors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: BbblColors.border),
+                  ),
+                  child: const Icon(
+                    Icons.attach_file_rounded,
+                    size: 18,
+                    color: BbblColors.textPrimary,
+                  ),
+                ),
+              ),
             ),
             const SizedBox(width: 4),
             Tooltip(
@@ -1331,6 +1464,8 @@ class _ChatPanelState extends State<ChatPanel> {
             ),
         ],
       ),
+    );
+      },
     );
   }
 
@@ -1439,7 +1574,7 @@ class _DiscordMessageRow extends StatefulWidget {
     required this.myUserId,
     required this.grouped,
     required this.avatarData,
-    required this.playback,
+    required this.playbackNotifier,
     required this.onToggleVoice,
     required this.onDownloadMedia,
     required this.onOpenPhoto,
@@ -1458,7 +1593,7 @@ class _DiscordMessageRow extends StatefulWidget {
   final String myUserId;
   final bool grouped;
   final String? avatarData;
-  final VoicePlaybackState playback;
+  final ValueNotifier<VoicePlaybackState> playbackNotifier;
   final VoidCallback onToggleVoice;
   final VoidCallback onDownloadMedia;
   final VoidCallback onOpenPhoto;
@@ -1488,7 +1623,6 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
   Widget build(BuildContext context) {
     final msg = widget.msg;
     final textDir = TextDirectionHelper.detectDirection(msg.body);
-    final isPlaying = widget.playback.playingMessageId == msg.id;
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -1644,7 +1778,14 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                         if (msg.hasAudio)
                           Padding(
                             padding: const EdgeInsets.only(top: 5),
-                            child: _buildVoiceBubble(msg, isPlaying),
+                            child: ValueListenableBuilder<VoicePlaybackState>(
+                              valueListenable: widget.playbackNotifier,
+                              builder: (_, pb, __) => _buildVoiceBubble(
+                                msg,
+                                pb.playingMessageId == msg.id,
+                                pb.progress,
+                              ),
+                            ),
                           ),
 
                         // Photo Attachment
@@ -1652,6 +1793,13 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                           Padding(
                             padding: const EdgeInsets.only(top: 6),
                             child: _buildImageThumb(msg),
+                          ),
+
+                        // File Attachment
+                        if (msg.hasFile)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: _buildFileCard(msg),
                           ),
 
                         // Emoji Reaction Pills
@@ -1730,7 +1878,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                         color: BbblColors.border,
                       ),
                       _hoverIconBtn(Icons.reply, 'Reply', widget.onReply),
-                      if (widget.isMe && msg.hasText && !msg.hasAudio)
+                      if (widget.isMe && msg.hasText && !msg.hasAudio && !msg.hasFile)
                         _hoverIconBtn(Icons.edit_outlined, 'Edit', widget.onEdit),
                       if (msg.hasText)
                         _hoverIconBtn(Icons.copy_outlined, 'Copy', widget.onCopy),
@@ -1739,7 +1887,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                         msg.pinned ? 'Unpin' : 'Pin',
                         widget.onPin,
                       ),
-                      if (msg.hasImage || msg.hasAudio)
+                      if (msg.hasImage || msg.hasAudio || msg.hasFile)
                         _hoverIconBtn(
                           Icons.download_rounded,
                           'Download',
@@ -1793,9 +1941,9 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
     );
   }
 
-  Widget _buildVoiceBubble(ChatMessage msg, bool isPlaying) {
+  Widget _buildVoiceBubble(ChatMessage msg, bool isPlaying, double playbackProgress) {
     final bars = msg.audioWaveform;
-    final progress = isPlaying ? widget.playback.progress : 0.0;
+    final progress = isPlaying ? playbackProgress : 0.0;
     final playedBars = (progress * bars.length).floor();
 
     return Container(
@@ -1875,7 +2023,107 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
         borderRadius: BorderRadius.circular(9),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 320, maxHeight: 240),
-          child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+          child: Image.memory(bytes, cacheWidth: 640, filterQuality: FilterQuality.low, fit: BoxFit.cover, gaplessPlayback: true),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFileCard(ChatMessage msg) {
+    final ext = msg.fileExtension;
+    final name = msg.fileName.isNotEmpty ? msg.fileName : 'Attachment';
+    final sizeLabel = msg.fileSizeBytes > 0
+        ? BbblFormatters.formatBytes(msg.fileSizeBytes)
+        : 'File';
+    final nameDir = TextDirectionHelper.detectDirection(name);
+
+    return InkWell(
+      onTap: widget.onDownloadMedia,
+      borderRadius: BorderRadius.circular(10),
+      splashFactory: NoSplash.splashFactory,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 340),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        decoration: BoxDecoration(
+          color: BbblColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: BbblColors.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: BbblColors.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: BbblColors.border),
+              ),
+              alignment: Alignment.center,
+              child: ext.isNotEmpty && ext.length <= 4
+                  ? Text(
+                      ext,
+                      style: BbblTheme.monoStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(
+                      Icons.insert_drive_file_outlined,
+                      size: 18,
+                      color: Colors.white,
+                    ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Directionality(
+                    textDirection: nameDir,
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextDirectionHelper.adaptiveStyle(
+                        name,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: BbblColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$sizeLabel · Click to save',
+                    style: BbblTheme.monoStyle(
+                      fontSize: 10.5,
+                      color: BbblColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: BbblColors.surface,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: BbblColors.border),
+              ),
+              alignment: Alignment.center,
+              child: const Icon(
+                Icons.download_rounded,
+                size: 16,
+                color: Colors.white,
+              ),
+            ),
+          ],
         ),
       ),
     );

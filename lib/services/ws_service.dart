@@ -276,7 +276,7 @@ class WsService {
           _handleSocketClosed();
           return;
         }
-        sendRaw({'type': BbblConstants.pktHeartbeat});
+        sendRaw({'type': BbblConstants.pktHeartbeat, 'include_peers': true});
       });
     } catch (e) {
       if (epoch != _connectEpoch || _manualDisconnect) return;
@@ -338,38 +338,73 @@ class WsService {
         );
         break;
 
+      case BbblConstants.srvHeartbeatAck:
+        final hbPeersRaw = (packet['peers'] as List<dynamic>?) ?? const [];
+        for (final item in hbPeersRaw) {
+          if (item is Map<String, dynamic>) {
+            try {
+              _presenceController.add(UserPresence.fromJson(item));
+            } catch (_) {}
+          }
+        }
+        break;
+
       case BbblConstants.srvRoomSnapshot:
         final peersRaw = (packet['peers'] as List<dynamic>?) ?? const [];
         final messagesRaw = (packet['messages'] as List<dynamic>?) ?? const [];
         final schedulesRaw = (packet['schedules'] as List<dynamic>?) ?? const [];
         final statsRaw = packet['storage_stats'] as Map<String, dynamic>?;
+        final parsedPeers = <UserPresence>[];
+        for (final item in peersRaw) {
+          if (item is Map<String, dynamic>) {
+            try {
+              parsedPeers.add(UserPresence.fromJson(item));
+            } catch (_) {}
+          }
+        }
+        final parsedMessages = <ChatMessage>[];
+        for (final item in messagesRaw) {
+          if (item is Map<String, dynamic>) {
+            try {
+              parsedMessages.add(ChatMessage.fromJson(item));
+            } catch (_) {}
+          }
+        }
+        final parsedSchedules = <SyncedSchedule>[];
+        for (final item in schedulesRaw) {
+          if (item is Map<String, dynamic>) {
+            try {
+              parsedSchedules.add(SyncedSchedule.fromJson(item));
+            } catch (_) {}
+          }
+        }
+        StorageStats parsedStats = StorageStats.empty;
+        if (statsRaw != null) {
+          try {
+            parsedStats = StorageStats.fromJson(statsRaw);
+          } catch (_) {}
+        }
         _snapshotController.add(
           RoomSnapshotEvent(
             roomCode: (packet['room_code'] ?? _roomCode).toString(),
-            peers: peersRaw
-                .whereType<Map<String, dynamic>>()
-                .map(UserPresence.fromJson)
-                .toList(),
-            messages: messagesRaw
-                .whereType<Map<String, dynamic>>()
-                .map(ChatMessage.fromJson)
-                .toList(),
-            schedules: schedulesRaw
-                .whereType<Map<String, dynamic>>()
-                .map(SyncedSchedule.fromJson)
-                .toList(),
-            storageStats:
-                statsRaw != null ? StorageStats.fromJson(statsRaw) : StorageStats.empty,
+            peers: parsedPeers,
+            messages: parsedMessages,
+            schedules: parsedSchedules,
+            storageStats: parsedStats,
           ),
         );
         break;
 
       case BbblConstants.srvMessagesBatch:
         final batchRaw = (packet['messages'] as List<dynamic>?) ?? const [];
-        final batch = batchRaw
-            .whereType<Map<String, dynamic>>()
-            .map(ChatMessage.fromJson)
-            .toList();
+        final batch = <ChatMessage>[];
+        for (final item in batchRaw) {
+          if (item is Map<String, dynamic>) {
+            try {
+              batch.add(ChatMessage.fromJson(item));
+            } catch (_) {}
+          }
+        }
         if (batch.isNotEmpty) {
           _messagesBatchController.add(batch);
         }
@@ -377,17 +412,21 @@ class WsService {
 
       case BbblConstants.srvPresenceChanged:
         if (packet['presence'] is Map<String, dynamic>) {
-          _presenceController.add(
-            UserPresence.fromJson(packet['presence'] as Map<String, dynamic>),
-          );
+          try {
+            _presenceController.add(
+              UserPresence.fromJson(packet['presence'] as Map<String, dynamic>),
+            );
+          } catch (_) {}
         }
         break;
 
       case BbblConstants.srvMessageReceived:
         if (packet['message'] is Map<String, dynamic>) {
-          _messageController.add(
-            ChatMessage.fromJson(packet['message'] as Map<String, dynamic>),
-          );
+          try {
+            _messageController.add(
+              ChatMessage.fromJson(packet['message'] as Map<String, dynamic>),
+            );
+          } catch (_) {}
         }
         break;
 
@@ -593,6 +632,18 @@ class WsService {
       'type': BbblConstants.pktNudge,
       'reason': reason,
     });
+  }
+
+  void requestPeersSync() {
+    if (_state != WsConnectionState.connected || _userId.isEmpty) return;
+    sendRaw({
+      'type': BbblConstants.pktJoin,
+      'room_code': _roomCode,
+      'user_id': _userId,
+      'display_name': _displayName,
+      if (_avatarData != null) 'avatar_data': _avatarData,
+    });
+    sendRaw({'type': BbblConstants.pktHeartbeat, 'include_peers': true});
   }
 
   void clearRoomHistory() {

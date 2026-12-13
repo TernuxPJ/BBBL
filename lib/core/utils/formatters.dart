@@ -44,9 +44,33 @@ class BbblFormatters {
     return DateFormat('MMM d, HH:mm').format(local);
   }
 
+  static String formatEndsIn(DateTime targetUtc) {
+    final diff = targetUtc.toUtc().difference(DateTime.now().toUtc());
+    if (diff.isNegative || diff.inSeconds <= 0) {
+      final ago = diff.abs();
+      if (ago.inSeconds < 60) return 'Ended just now';
+      if (ago.inMinutes < 60) return 'Ended ${ago.inMinutes}m ago';
+      if (ago.inHours < 24) return 'Ended ${ago.inHours}h ago';
+      return 'Ended ${ago.inDays}d ago';
+    }
+    if (diff.inDays > 0) {
+      final hours = diff.inHours % 24;
+      return 'Ends in ${diff.inDays}d ${hours}h';
+    }
+    if (diff.inHours > 0) {
+      final mins = diff.inMinutes % 60;
+      return 'Ends in ${diff.inHours}h ${mins}m';
+    }
+    if (diff.inMinutes > 0) {
+      final secs = diff.inSeconds % 60;
+      return 'Ends in ${diff.inMinutes}m ${secs}s';
+    }
+    return 'Ends in ${diff.inSeconds}s';
+  }
+
   static String formatCountdown(DateTime targetUtc) {
     final diff = targetUtc.toUtc().difference(DateTime.now().toUtc());
-    if (diff.isNegative || diff.inSeconds < 5) return 'Due now';
+    if (diff.isNegative || diff.inSeconds < 5) return 'Ended';
     if (diff.inDays > 0) {
       final hours = diff.inHours % 24;
       return '${diff.inDays}d ${hours}h';

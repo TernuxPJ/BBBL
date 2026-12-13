@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'constants/protocol_constants.dart';
+import 'utils/formatters.dart';
 import 'models/app_settings.dart';
 import 'models/chat_message.dart';
 import 'models/storage_stats.dart';
@@ -118,6 +119,19 @@ class AppController extends ChangeNotifier {
 
   final Set<String> _alertedScheduleIds = <String>{};
   Timer? _backgroundTickTimer;
+  Timer? _syncWatchdogTimer;
+  Timer? _syncWatchdogRetryTimer;
+  bool _snapshotReceived = false;
+  bool _isWindowVisibleAndFocused = true;
+  bool get isWindowActive => _isWindowVisibleAndFocused;
+
+  void setWindowActive(bool active) {
+    if (_isWindowVisibleAndFocused == active) return;
+    _isWindowVisibleAndFocused = active;
+    if (active) {
+      _markUnreadFriendMessages();
+    }
+  }
   final List<StreamSubscription<dynamic>> _subs = <StreamSubscription<dynamic>>[];
 
   UserPresence get selfPresence {
@@ -178,14 +192,22 @@ class AppController extends ChangeNotifier {
       _connectionState = state;
       if (state == WsConnectionState.connected) {
         _roomFullEvent = null;
+        _snapshotReceived = false;
+        _schedulePartnerSyncWatchdog();
+      } else {
+        _cancelPartnerSyncWatchdog();
       }
       notifyListeners();
     }));
 
     _subs.add(_ws.snapshotStream.listen((snap) {
+      _snapshotReceived = true;
       _peers
         ..clear()
         ..addAll(snap.peers);
+      if (friendPresence != null) {
+        _cancelPartnerSyncWatchdog();
+      }
       _messages
         ..clear()
         ..addAll(snap.messages);
@@ -254,6 +276,9 @@ class AppController extends ChangeNotifier {
       } else {
         _peers.add(presence);
       }
+      if (presence.userId != _settings.userId) {
+        _cancelPartnerSyncWatchdog();
+      }
       notifyListeners();
     }));
 
@@ -264,12 +289,21 @@ class AppController extends ChangeNotifier {
         _messages.removeRange(0, _messages.length - BbblConstants.maxHistoryMessages);
       }
       if (msg.senderId != _settings.userId) {
+        _ensurePartnerHydrated(
+          userId: msg.senderId,
+          displayName: msg.senderName,
+          lastSeen: msg.timestamp,
+        );
         _friendIsTyping = false;
-        _ws.markMessagesRead([msg.id]);
+        if (_isWindowVisibleAndFocused) {
+          _ws.markMessagesRead([msg.id]);
+        }
         final friend = friendPresence;
         final preview = msg.hasAudio
             ? 'Voice message (${msg.audioDurationSeconds}s)'
-            : (msg.hasText ? msg.body : 'Sent a photo');
+            : (msg.hasFile
+                ? 'Sent a file: ${msg.fileName}'
+                : (msg.hasText ? msg.body : 'Sent a photo'));
 
         if (_settings.notificationsEnabled) {
           showToast(
@@ -327,6 +361,10 @@ class AppController extends ChangeNotifier {
 
     _subs.add(_ws.typingStream.listen((ev) {
       if (ev.userId == _settings.userId) return;
+      _ensurePartnerHydrated(
+        userId: ev.userId,
+        displayName: ev.displayName,
+      );
       _friendIsTyping = ev.isTyping;
       _friendTypingResetTimer?.cancel();
       if (ev.isTyping) {
@@ -347,13 +385,16 @@ class AppController extends ChangeNotifier {
       }
       _schedules.sort((a, b) => a.scheduledFor.compareTo(b.scheduledFor));
       if (schedule.createdBy != _settings.userId && _settings.notificationsEnabled) {
+        final endLabel = BbblFormatters.formatEndsIn(schedule.scheduledFor);
         showToast(
-          title: 'Synced Plan • ${schedule.title}',
-          message: '${schedule.createdByName} updated a plan (${schedule.status.label})',
+          title: 'Task • ${schedule.title}',
+          message: '${schedule.createdByName} added a task ($endLabel)',
+          senderName: schedule.createdByName,
+          senderAvatar: friendPresence?.avatarData,
         );
         _notifications.showSystemToast(
-          title: 'Synced Plan • ${schedule.title}',
-          body: '${schedule.createdByName} updated a plan (${schedule.status.label})',
+          title: 'Task • ${schedule.title}',
+          body: '${schedule.createdByName} added a task ($endLabel)',
           playSound: _settings.soundEffectsEnabled,
         );
       }
@@ -367,6 +408,13 @@ class AppController extends ChangeNotifier {
     }));
 
     _subs.add(_ws.nudgeStream.listen((nudge) {
+      if (nudge.fromUserId != _settings.userId) {
+        _ensurePartnerHydrated(
+          userId: nudge.fromUserId,
+          displayName: nudge.fromName,
+          lastSeen: nudge.timestamp,
+        );
+      }
       final friend = friendPresence;
       showToast(
         title: 'Nudge from ${nudge.fromName}',
@@ -507,6 +555,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _markUnreadFriendMessages() {
+    if (!_isWindowVisibleAndFocused) return;
     final unreadIds = _messages
         .where((m) => m.senderId != _settings.userId && !m.readBy.contains(_settings.userId))
         .map((m) => m.id)
@@ -716,6 +765,24 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  void sendFileMessage({
+    required String fileName,
+    required int fileSizeBytes,
+    required String mimeType,
+    required String fileDataUri,
+    ChatMessage? replyTo,
+  }) {
+    sendMessage(
+      body: ChatMessage.encodeFileMeta(
+        name: fileName,
+        sizeBytes: fileSizeBytes,
+        mime: mimeType,
+      ),
+      imageData: fileDataUri,
+      replyTo: replyTo,
+    );
+  }
+
   void setTyping(bool isTyping) {
     _ws.sendTyping(isTyping);
   }
@@ -792,13 +859,27 @@ class AppController extends ChangeNotifier {
   }
 
   void cancelSchedule(String scheduleId) {
+    final idx = _schedules.indexWhere((s) => s.id == scheduleId);
+    if (idx >= 0 && _schedules[idx].createdBy != _settings.userId) {
+      showToast(
+        title: 'Cannot Delete Task',
+        message: 'Only the person who created this task can delete it.',
+        isError: true,
+      );
+      return;
+    }
     _ws.cancelSchedule(scheduleId);
   }
 
   void sendNudge(String reason) {
     if (_connectionState != WsConnectionState.connected) return;
     _ws.sendNudge(reason);
-    showToast(title: 'Nudge Sent', message: reason);
+    showToast(
+      title: 'Nudge Sent',
+      message: reason,
+      senderName: friendPresence?.displayName ?? _settings.displayName,
+      senderAvatar: friendPresence?.avatarData ?? _settings.avatarData,
+    );
   }
 
   void clearRoomHistory() {
@@ -889,9 +970,55 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _cancelPartnerSyncWatchdog() {
+    _syncWatchdogTimer?.cancel();
+    _syncWatchdogTimer = null;
+    _syncWatchdogRetryTimer?.cancel();
+    _syncWatchdogRetryTimer = null;
+  }
+
+  void _schedulePartnerSyncWatchdog() {
+    _cancelPartnerSyncWatchdog();
+    _syncWatchdogTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (_connectionState == WsConnectionState.connected &&
+          (!_snapshotReceived || friendPresence == null)) {
+        _ws.requestPeersSync();
+      }
+    });
+    _syncWatchdogRetryTimer = Timer(const Duration(seconds: 6), () {
+      if (_connectionState == WsConnectionState.connected &&
+          (!_snapshotReceived || friendPresence == null)) {
+        _ws.requestPeersSync();
+      }
+    });
+  }
+
+  void _ensurePartnerHydrated({
+    required String userId,
+    required String displayName,
+    DateTime? lastSeen,
+  }) {
+    if (userId.isEmpty || userId == _settings.userId) return;
+    final idx = _peers.indexWhere((p) => p.userId == userId);
+    if (idx < 0) {
+      _peers.add(
+        UserPresence(
+          userId: userId,
+          displayName: displayName.trim().isNotEmpty ? displayName.trim() : 'Partner',
+          status: PresenceStatus.online,
+          location: 'At Desk',
+          customNote: '',
+          lastSeen: lastSeen ?? DateTime.now().toUtc(),
+        ),
+      );
+      _ws.requestPeersSync();
+    }
+  }
+
   @override
   void dispose() {
     _backgroundTickTimer?.cancel();
+    _cancelPartnerSyncWatchdog();
     _friendTypingResetTimer?.cancel();
     _toastTimer?.cancel();
     for (final s in _subs) {

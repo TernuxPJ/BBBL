@@ -50,7 +50,10 @@ class BbblAvatar extends StatelessWidget {
                       bytes,
                       width: size,
                       height: size,
+                      cacheWidth: (size * 2).round(),
+                      cacheHeight: (size * 2).round(),
                       fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
                       gaplessPlayback: true,
                     )
                   : Center(

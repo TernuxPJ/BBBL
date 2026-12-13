@@ -9,7 +9,9 @@ import '../../core/utils/text_direction_helper.dart';
 import '../../widgets/bbbl_button.dart';
 import '../../widgets/bbbl_icon.dart';
 
-/// Right-hand modal/drawer for Synced Plans & Shared Countdowns.
+/// Shared Tasks & Live End-Time Countdowns modal.
+/// Simple flow: create a task -> immediately active on both devices -> shows live end countdown.
+/// Only the creator can delete a task.
 class SchedulesDrawer extends StatefulWidget {
   const SchedulesDrawer({
     super.key,
@@ -116,7 +118,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
     });
   }
 
-  void _createPlan() {
+  void _createTask() {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) return;
     final target = _resolveTargetUtc();
@@ -129,20 +131,11 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
     _noteCtrl.clear();
   }
 
-  Color _statusColor(ScheduleStatus status) {
-    switch (status) {
-      case ScheduleStatus.accepted:
-        return BbblColors.online;
-      case ScheduleStatus.pending:
-        return BbblColors.accentCyan;
-      case ScheduleStatus.snoozed:
-        return BbblColors.warning;
-      case ScheduleStatus.declined:
-      case ScheduleStatus.cancelled:
-        return BbblColors.danger;
-      case ScheduleStatus.completed:
-        return BbblColors.textMuted;
-    }
+  double _taskProgress(SyncedSchedule s) {
+    final totalMs = s.scheduledFor.toUtc().difference(s.createdAt.toUtc()).inMilliseconds;
+    if (totalMs <= 0) return 1.0;
+    final elapsedMs = DateTime.now().toUtc().difference(s.createdAt.toUtc()).inMilliseconds;
+    return (elapsedMs / totalMs).clamp(0.0, 1.0);
   }
 
   @override
@@ -152,10 +145,10 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
     final previewTarget = _resolveTargetUtc();
 
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
       child: SizedBox(
-        width: 580,
-        height: 640,
+        width: 600,
+        height: 650,
         child: Column(
           children: [
             // Header
@@ -164,25 +157,23 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
               child: Row(
                 children: [
                   Container(
-                    width: 34,
-                    height: 34,
+                    width: 36,
+                    height: 36,
                     decoration: BoxDecoration(
-                      color: BbblColors.accentCyan.withValues(alpha: 0.14),
+                      color: BbblColors.surfaceElevated,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: BbblColors.accentCyan.withValues(alpha: 0.32),
-                      ),
+                      border: Border.all(color: BbblColors.border),
                     ),
                     child: const Center(
-                      child: BbblIcon('schedule', size: 17, color: BbblColors.accentCyan),
+                      child: BbblIcon('schedule', size: 18, color: BbblColors.textPrimary),
                     ),
                   ),
-                  const SizedBox(width: 11),
+                  const SizedBox(width: 12),
                   const Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Synced Plans & Reminders',
+                        'Shared Tasks & Timers',
                         style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
@@ -190,7 +181,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                         ),
                       ),
                       Text(
-                        'Shared countdowns synced live between both devices',
+                        'Live end-time countdowns synced for both of you • Only creator can delete',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: BbblColors.textMuted,
@@ -208,7 +199,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
             ),
             const Divider(height: 1),
 
-            // Create Plan Form
+            // Create Task Card
             Padding(
               padding: const EdgeInsets.all(16),
               child: Container(
@@ -225,10 +216,10 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                       controller: _titleCtrl,
                       style: const TextStyle(fontSize: 13, color: BbblColors.textPrimary),
                       decoration: const InputDecoration(
-                        hintText: 'Plan title (e.g. Valorant ranked, Watch movie)...',
+                        hintText: 'Task title (e.g. Valorant ranked, Watch movie, Study)...',
                         isDense: true,
                       ),
-                      onSubmitted: (_) => _createPlan(),
+                      onSubmitted: (_) => _createTask(),
                     ),
                     const SizedBox(height: 8),
                     TextField(
@@ -238,13 +229,13 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                         hintText: 'Optional note...',
                         isDense: true,
                       ),
-                      onSubmitted: (_) => _createPlan(),
+                      onSubmitted: (_) => _createTask(),
                     ),
                     const SizedBox(height: 12),
                     Row(
                       children: [
                         const Text(
-                          'In:',
+                          'Ends in:',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -271,8 +262,8 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                         ),
                         const Spacer(),
                         BbblAnimatedButton(
-                          onTap: _createPlan,
-                          label: 'Add Plan',
+                          onTap: _createTask,
+                          label: 'Add Task',
                           iconName: 'plus',
                           isPrimary: true,
                           compact: true,
@@ -280,20 +271,17 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                       ],
                     ),
 
-                    // Smooth expandable custom time controls (Hours/Minutes OR Exact Clock Time)
                     AnimatedSize(
-                      duration: const Duration(milliseconds: 210),
+                      duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOutCubic,
                       child: _useCustomTime
                           ? Container(
-                              margin: const EdgeInsets.only(top: 11),
-                              padding: const EdgeInsets.all(10),
+                              margin: const EdgeInsets.only(top: 12),
+                              padding: const EdgeInsets.all(11),
                               decoration: BoxDecoration(
-                                color: BbblColors.surfaceElevated.withValues(alpha: 0.72),
+                                color: BbblColors.surfaceElevated,
                                 borderRadius: BorderRadius.circular(11),
-                                border: Border.all(
-                                  color: BbblColors.primaryBright.withValues(alpha: 0.35),
-                                ),
+                                border: Border.all(color: BbblColors.border),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -320,7 +308,8 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                                               vertical: 8,
                                             ),
                                           ),
-                                          onChanged: (_) => setState(() => _customExactLocal = null),
+                                          onChanged: (_) =>
+                                              setState(() => _customExactLocal = null),
                                         ),
                                       ),
                                       const SizedBox(width: 8),
@@ -344,7 +333,8 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                                               vertical: 8,
                                             ),
                                           ),
-                                          onChanged: (_) => setState(() => _customExactLocal = null),
+                                          onChanged: (_) =>
+                                              setState(() => _customExactLocal = null),
                                         ),
                                       ),
                                       const SizedBox(width: 10),
@@ -359,14 +349,14 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                                       _AnimatedMiniPill(
                                         label: _customExactLocal != null
                                             ? 'Clock: ${BbblFormatters.formatMessageTime(_customExactLocal!.toUtc())}'
-                                            : 'Pick Clock Time',
-                                        color: BbblColors.accentCyan,
+                                            : 'Pick Time',
+                                        color: BbblColors.textPrimary,
                                         onTap: _pickExactTime,
                                       ),
                                       const SizedBox(width: 6),
                                       _AnimatedMiniPill(
                                         label: 'Date',
-                                        color: BbblColors.primaryBright,
+                                        color: BbblColors.textSecondary,
                                         onTap: _pickExactDate,
                                       ),
                                     ],
@@ -377,14 +367,14 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                                       const BbblIcon(
                                         'clock',
                                         size: 12,
-                                        color: BbblColors.accentCyan,
+                                        color: BbblColors.textSecondary,
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        'Target: ${BbblFormatters.formatScheduleDateTime(previewTarget)} (${BbblFormatters.formatCountdown(previewTarget)})',
+                                        'Ends: ${BbblFormatters.formatScheduleDateTime(previewTarget)} • ${BbblFormatters.formatEndsIn(previewTarget)}',
                                         style: BbblTheme.monoStyle(
                                           fontSize: 11,
-                                          color: BbblColors.accentCyan,
+                                          color: BbblColors.textPrimary,
                                         ),
                                       ),
                                     ],
@@ -399,7 +389,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
               ),
             ),
 
-            // Plans List
+            // Tasks List
             Expanded(
               child: schedules.isEmpty
                   ? Center(
@@ -420,7 +410,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                           ),
                           const SizedBox(height: 10),
                           const Text(
-                            'No synced plans yet.',
+                            'No active tasks yet.',
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
@@ -429,7 +419,7 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                           ),
                           const SizedBox(height: 3),
                           const Text(
-                            'Create a shared countdown above to notify both of you.',
+                            'Create a task above to start a shared live countdown.',
                             style: TextStyle(fontSize: 11.5, color: BbblColors.textMuted),
                           ),
                         ],
@@ -441,32 +431,29 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                       separatorBuilder: (_, __) => const SizedBox(height: 10),
                       itemBuilder: (ctx, i) {
                         final s = schedules[i];
-                        final color = _statusColor(s.status);
-                        return AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
+                        final isCreator = s.createdBy == myId;
+                        final ended = !s.scheduledFor.toUtc().isAfter(DateTime.now().toUtc());
+                        final endsInText = BbblFormatters.formatEndsIn(s.scheduledFor);
+                        final endClockText = BbblFormatters.formatScheduleDateTime(s.scheduledFor);
+                        final progress = _taskProgress(s);
+                        final badgeColor = ended ? BbblColors.warning : BbblColors.online;
+
+                        return Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
                             color: BbblColors.bg,
                             borderRadius: BorderRadius.circular(13),
                             border: Border.all(
-                              color: s.isDue
-                                  ? BbblColors.warning.withValues(alpha: 0.75)
-                                  : BbblColors.borderSubtle,
+                              color: ended
+                                  ? BbblColors.warning.withValues(alpha: 0.55)
+                                  : BbblColors.border,
                             ),
-                            boxShadow: s.isDue
-                                ? [
-                                    BoxShadow(
-                                      color: BbblColors.warning.withValues(alpha: 0.14),
-                                      blurRadius: 14,
-                                    ),
-                                  ]
-                                : null,
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Expanded(
                                     child: Directionality(
@@ -477,105 +464,96 @@ class _SchedulesDrawerState extends State<SchedulesDrawer> {
                                         style: TextDirectionHelper.adaptiveStyle(
                                           s.title,
                                           fontSize: 14,
-                                          fontWeight: FontWeight.w600,
+                                          fontWeight: FontWeight.w700,
                                           color: BbblColors.textPrimary,
                                         ),
                                       ),
                                     ),
                                   ),
+                                  const SizedBox(width: 10),
                                   Container(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 3,
+                                      horizontal: 10,
+                                      vertical: 4,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: color.withValues(alpha: 0.16),
+                                      color: badgeColor.withValues(alpha: 0.14),
                                       borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(color: color.withValues(alpha: 0.45)),
+                                      border: Border.all(
+                                        color: badgeColor.withValues(alpha: 0.45),
+                                      ),
                                     ),
                                     child: Text(
-                                      s.status.label,
-                                      style: TextStyle(
+                                      endsInText,
+                                      style: BbblTheme.monoStyle(
                                         fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: color,
+                                        fontWeight: FontWeight.w700,
+                                        color: badgeColor,
                                       ),
                                     ),
                                   ),
                                 ],
                               ),
                               if (s.note.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  s.note,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: BbblColors.textSecondary,
+                                const SizedBox(height: 5),
+                                Directionality(
+                                  textDirection: TextDirectionHelper.detectDirection(s.note),
+                                  child: Text(
+                                    s.note,
+                                    style: TextDirectionHelper.adaptiveStyle(
+                                      s.note,
+                                      fontSize: 12.2,
+                                      color: BbblColors.textSecondary,
+                                    ),
                                   ),
                                 ),
                               ],
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  value: progress.clamp(0.02, 1.0),
+                                  minHeight: 4,
+                                  backgroundColor: BbblColors.surfaceElevated,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    ended ? BbblColors.warning : BbblColors.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
                               Row(
                                 children: [
-                                  const BbblIcon('clock', size: 13, color: BbblColors.accentCyan),
+                                  const BbblIcon(
+                                    'clock',
+                                    size: 13,
+                                    color: BbblColors.textSecondary,
+                                  ),
                                   const SizedBox(width: 6),
                                   Text(
-                                    '${BbblFormatters.formatScheduleDateTime(s.scheduledFor)} (${BbblFormatters.formatCountdown(s.scheduledFor)})',
+                                    ended ? 'Ended at $endClockText' : 'Ends $endClockText',
                                     style: BbblTheme.monoStyle(
-                                      fontSize: 11,
-                                      color: s.isDue
+                                      fontSize: 11.2,
+                                      color: ended
                                           ? BbblColors.warning
                                           : BbblColors.textSecondary,
                                     ),
                                   ),
                                   const Spacer(),
                                   Text(
-                                    'by ${s.createdBy == myId ? 'You' : s.createdByName}',
+                                    isCreator ? 'Created by You' : 'Created by ${s.createdByName}',
                                     style: const TextStyle(
                                       fontSize: 11,
                                       color: BbblColors.textMuted,
                                     ),
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 7,
-                                runSpacing: 6,
-                                children: [
-                                  if (s.status == ScheduleStatus.pending)
+                                  if (isCreator) ...[
+                                    const SizedBox(width: 10),
                                     _AnimatedMiniPill(
-                                      label: 'Accept',
-                                      color: BbblColors.online,
-                                      onTap: () => widget.controller.respondSchedule(
-                                        scheduleId: s.id,
-                                        status: ScheduleStatus.accepted,
-                                      ),
+                                      label: 'Delete',
+                                      color: BbblColors.danger,
+                                      onTap: () => widget.controller.cancelSchedule(s.id),
                                     ),
-                                  if (s.isActive)
-                                    _AnimatedMiniPill(
-                                      label: 'Snooze +10m',
-                                      color: BbblColors.warning,
-                                      onTap: () => widget.controller.respondSchedule(
-                                        scheduleId: s.id,
-                                        status: ScheduleStatus.snoozed,
-                                        snoozeMinutes: 10,
-                                      ),
-                                    ),
-                                  if (s.isActive)
-                                    _AnimatedMiniPill(
-                                      label: 'Done',
-                                      color: BbblColors.accentCyan,
-                                      onTap: () => widget.controller.respondSchedule(
-                                        scheduleId: s.id,
-                                        status: ScheduleStatus.completed,
-                                      ),
-                                    ),
-                                  _AnimatedMiniPill(
-                                    label: 'Remove',
-                                    color: BbblColors.danger,
-                                    onTap: () => widget.controller.cancelSchedule(s.id),
-                                  ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -629,10 +607,10 @@ class _AnimatedTimeChipState extends State<_AnimatedTimeChip> {
         onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedScale(
           scale: _pressed ? 0.94 : (_hovered ? 1.03 : 1.0),
-          duration: const Duration(milliseconds: 140),
+          duration: const Duration(milliseconds: 120),
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
+            duration: const Duration(milliseconds: 150),
             curve: Curves.easeOutCubic,
             padding: EdgeInsets.symmetric(
               horizontal: selected ? 10 : 11,
@@ -645,25 +623,16 @@ class _AnimatedTimeChipState extends State<_AnimatedTimeChip> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: selected
-                    ? BbblColors.accentCyan.withValues(alpha: 0.72)
-                    : (_hovered ? BbblColors.primaryBright.withValues(alpha: 0.55) : BbblColors.border),
+                    ? BbblColors.primary
+                    : (_hovered ? BbblColors.textSecondary : BbblColors.border),
                 width: selected ? 1.2 : 1.0,
               ),
-              boxShadow: selected
-                  ? [
-                      BoxShadow(
-                        color: BbblColors.primary.withValues(alpha: 0.35),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (selected) ...[
-                  const BbblIcon('check', size: 12, color: Colors.white),
+                  const BbblIcon('check', size: 12, color: BbblColors.bg),
                   const SizedBox(width: 5),
                 ],
                 Text(
@@ -672,7 +641,7 @@ class _AnimatedTimeChipState extends State<_AnimatedTimeChip> {
                     fontSize: 11.8,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                     color: selected
-                        ? Colors.white
+                        ? BbblColors.bg
                         : (_hovered ? BbblColors.textPrimary : BbblColors.textSecondary),
                   ),
                 ),
@@ -721,15 +690,13 @@ class _AnimatedMiniPillState extends State<_AnimatedMiniPill> {
         },
         onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedScale(
-          scale: _pressed ? 0.94 : 1.0,
+          scale: _pressed ? 0.94 : (_hovered ? 1.03 : 1.0),
           duration: const Duration(milliseconds: 120),
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
+          child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: widget.color.withValues(alpha: _hovered ? 0.24 : 0.13),
+              color: widget.color.withValues(alpha: _hovered ? 0.20 : 0.11),
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: widget.color.withValues(alpha: _hovered ? 0.72 : 0.38),
@@ -738,9 +705,9 @@ class _AnimatedMiniPillState extends State<_AnimatedMiniPill> {
             child: Text(
               widget.label,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 11.3,
                 fontWeight: FontWeight.w600,
-                color: _hovered ? Colors.white : widget.color,
+                color: widget.color,
               ),
             ),
           ),

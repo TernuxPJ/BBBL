@@ -31,6 +31,36 @@ class CloudflareDeployResult {
   final List<String> logs;
 }
 
+class CloudflareWorkerInfo {
+  const CloudflareWorkerInfo({
+    required this.name,
+    required this.wssUrl,
+    this.modifiedOn,
+    this.isActiveRelay = false,
+  });
+
+  final String name;
+  final String wssUrl;
+  final DateTime? modifiedOn;
+  final bool isActiveRelay;
+}
+
+class CloudflareAccountWorkersResult {
+  const CloudflareAccountWorkersResult({
+    required this.success,
+    required this.message,
+    this.accountName = '',
+    this.subdomain = '',
+    this.workers = const [],
+  });
+
+  final bool success;
+  final String message;
+  final String accountName;
+  final String subdomain;
+  final List<CloudflareWorkerInfo> workers;
+}
+
 class RelayConnectionTestResult {
   const RelayConnectionTestResult({
     required this.success,
@@ -414,6 +444,114 @@ class CloudflareDeployer {
         wsOk: false,
         storageStats: stats,
       );
+    }
+  }
+
+  /// Lists all Workers deployed on the user's Cloudflare account so they can inspect
+  /// which Worker / SQLite Database is currently active in BBBL.
+  Future<CloudflareAccountWorkersResult> listAccountWorkers({
+    required String apiToken,
+    String currentRelayUrl = '',
+    ProxySettings proxySettings = const ProxySettings(),
+  }) async {
+    final token = apiToken.trim();
+    if (token.isEmpty) {
+      return const CloudflareAccountWorkersResult(
+        success: false,
+        message: 'Paste your Cloudflare API Token in the Cloudflare Relay tab first.',
+      );
+    }
+
+    final headers = <String, String>{'Authorization': 'Bearer $token'};
+    final ioHttp = await ProxyService.createHttpClient(proxySettings);
+    final client = IOClient(ioHttp);
+    try {
+      final accRes = await client
+          .get(Uri.parse('$_apiBase/accounts?per_page=10'), headers: headers)
+          .timeout(const Duration(seconds: 15));
+      final accJson = _safeJson(accRes.body);
+      if (accRes.statusCode != 200 || accJson['success'] != true) {
+        return CloudflareAccountWorkersResult(
+          success: false,
+          message: _extractCfError(accJson, 'Invalid API Token or missing Account Read permission.'),
+        );
+      }
+      final accounts = (accJson['result'] as List<dynamic>?) ?? const [];
+      if (accounts.isEmpty) {
+        return const CloudflareAccountWorkersResult(
+          success: false,
+          message: 'No Cloudflare accounts found for this token.',
+        );
+      }
+      final firstAcc = accounts.first as Map<String, dynamic>;
+      final accountId = (firstAcc['id'] ?? '').toString();
+      final accountName = (firstAcc['name'] ?? '').toString();
+
+      String subdomain = '';
+      try {
+        final subRes = await client
+            .get(Uri.parse('$_apiBase/accounts/$accountId/workers/subdomain'), headers: headers)
+            .timeout(const Duration(seconds: 12));
+        final subJson = _safeJson(subRes.body);
+        if (subJson['result'] is Map<String, dynamic>) {
+          subdomain = (subJson['result']['subdomain'] ?? '').toString();
+        }
+      } catch (_) {}
+
+      final scriptsRes = await client
+          .get(Uri.parse('$_apiBase/accounts/$accountId/workers/scripts'), headers: headers)
+          .timeout(const Duration(seconds: 15));
+      final scriptsJson = _safeJson(scriptsRes.body);
+      if (scriptsRes.statusCode != 200 || scriptsJson['success'] != true) {
+        return CloudflareAccountWorkersResult(
+          success: false,
+          message: _extractCfError(scriptsJson, 'Could not read Workers scripts list.'),
+          accountName: accountName,
+          subdomain: subdomain,
+        );
+      }
+
+      final activeHost = (Uri.tryParse(currentRelayUrl.trim())?.host ?? '').toLowerCase();
+      final rawList = (scriptsJson['result'] as List<dynamic>?) ?? const [];
+      final workers = <CloudflareWorkerInfo>[];
+      for (final item in rawList) {
+        if (item is! Map<String, dynamic>) continue;
+        final id = (item['id'] ?? '').toString().trim();
+        if (id.isEmpty) continue;
+        final wss = subdomain.isNotEmpty ? 'wss://$id.$subdomain.workers.dev/ws' : '';
+        final host = subdomain.isNotEmpty ? '$id.$subdomain.workers.dev'.toLowerCase() : '';
+        final isActive = activeHost.isNotEmpty &&
+            (activeHost == host || activeHost.startsWith('${id.toLowerCase()}.'));
+        workers.add(
+          CloudflareWorkerInfo(
+            name: id,
+            wssUrl: wss,
+            modifiedOn: DateTime.tryParse((item['modified_on'] ?? '').toString()),
+            isActiveRelay: isActive,
+          ),
+        );
+      }
+      workers.sort((a, b) {
+        if (a.isActiveRelay != b.isActiveRelay) return a.isActiveRelay ? -1 : 1;
+        final ta = a.modifiedOn?.millisecondsSinceEpoch ?? 0;
+        final tb = b.modifiedOn?.millisecondsSinceEpoch ?? 0;
+        return tb.compareTo(ta);
+      });
+
+      return CloudflareAccountWorkersResult(
+        success: true,
+        message: 'Found ${workers.length} Worker${workers.length == 1 ? '' : 's'} on account.',
+        accountName: accountName,
+        subdomain: subdomain,
+        workers: workers,
+      );
+    } catch (e) {
+      return CloudflareAccountWorkersResult(
+        success: false,
+        message: 'Failed to inspect Cloudflare Workers: $e',
+      );
+    } finally {
+      client.close();
     }
   }
 

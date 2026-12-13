@@ -1,72 +1,78 @@
 /* BBBL — bbbl.ir | Pure Monochrome Black & White React-Style Motion System */
 
 @font-face {
-  font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Regular.ttf?v=1.0.18') format('truetype');
+  font-family: 'Geist';
+  src: url('./assets/fonts/Geist-Regular.ttf?v=1.0.31') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 @font-face {
-  font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Medium.ttf?v=1.0.18') format('truetype');
+  font-family: 'Geist';
+  src: url('./assets/fonts/Geist-Medium.ttf?v=1.0.31') format('truetype');
   font-weight: 500;
   font-display: swap;
 }
 @font-face {
-  font-family: 'Inter';
-  src: url('./assets/fonts/Inter-SemiBold.ttf?v=1.0.18') format('truetype');
+  font-family: 'Geist';
+  src: url('./assets/fonts/Geist-SemiBold.ttf?v=1.0.31') format('truetype');
   font-weight: 600;
   font-display: swap;
 }
 @font-face {
-  font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Bold.ttf?v=1.0.18') format('truetype');
+  font-family: 'Geist';
+  src: url('./assets/fonts/Geist-Bold.ttf?v=1.0.31') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.18') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.31') format('truetype');
   font-weight: 400;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Medium.ttf?v=1.0.18') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Medium.ttf?v=1.0.31') format('truetype');
   font-weight: 500;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-SemiBold.ttf?v=1.0.18') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-SemiBold.ttf?v=1.0.31') format('truetype');
   font-weight: 600;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.18') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.31') format('truetype');
   font-weight: 700;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
-  font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.18') format('truetype');
+  font-family: 'GeistMono';
+  src: url('./assets/fonts/GeistMono-Regular.ttf?v=1.0.31') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 @font-face {
-  font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Medium.ttf?v=1.0.18') format('truetype');
+  font-family: 'GeistMono';
+  src: url('./assets/fonts/GeistMono-Medium.ttf?v=1.0.31') format('truetype');
   font-weight: 500;
   font-display: swap;
 }
 @font-face {
-  font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Bold.ttf?v=1.0.18') format('truetype');
+  font-family: 'GeistMono';
+  src: url('./assets/fonts/GeistMono-SemiBold.ttf?v=1.0.31') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'GeistMono';
+  src: url('./assets/fonts/GeistMono-Bold.ttf?v=1.0.31') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
@@ -87,14 +93,14 @@
   --radius-sm: 8px;
   --radius-md: 14px;
   --radius-lg: 20px;
-  --font-sans: 'Inter', 'Vazirmatn', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrainsMono', 'Inter', monospace;
+  --font-sans: 'Geist', 'Vazirmatn', system-ui, -apple-system, sans-serif;
+  --font-mono: 'GeistMono', 'Geist', monospace;
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 html[dir="rtl"] {
-  --font-sans: 'Vazirmatn', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Vazirmatn', 'Geist', system-ui, -apple-system, sans-serif;
 }
 
 *, *::before, *::after {

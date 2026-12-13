@@ -9,9 +9,14 @@ class StorageStats {
     required this.usedPercent,
     required this.messageCount,
     required this.photoCount,
+    this.voiceCount = 0,
     required this.scheduleCount,
     required this.peerCount,
+    this.onlineSockets = 0,
     required this.maxUsers,
+    this.roomCode = '',
+    this.dbEngine = 'Cloudflare Durable Objects SQLite',
+    this.updatedAt,
   });
 
   final int usedBytes;
@@ -20,9 +25,14 @@ class StorageStats {
   final double usedPercent;
   final int messageCount;
   final int photoCount;
+  final int voiceCount;
   final int scheduleCount;
   final int peerCount;
+  final int onlineSockets;
   final int maxUsers;
+  final String roomCode;
+  final String dbEngine;
+  final DateTime? updatedAt;
 
   static const StorageStats empty = StorageStats(
     usedBytes: 0,
@@ -31,9 +41,13 @@ class StorageStats {
     usedPercent: 0,
     messageCount: 0,
     photoCount: 0,
+    voiceCount: 0,
     scheduleCount: 0,
     peerCount: 0,
+    onlineSockets: 0,
     maxUsers: BbblConstants.maxUsersPerRoom,
+    roomCode: '',
+    dbEngine: 'Cloudflare Durable Objects SQLite',
   );
 
   double get ratio => limitBytes <= 0 ? 0.0 : (usedBytes / limitBytes).clamp(0.0, 1.0);
@@ -54,9 +68,14 @@ class StorageStats {
       usedPercent: percent,
       messageCount: _toInt(json['message_count'], 0),
       photoCount: _toInt(json['photo_count'], 0),
+      voiceCount: _toInt(json['voice_count'], 0),
       scheduleCount: _toInt(json['schedule_count'], 0),
       peerCount: _toInt(json['peer_count'], 0),
+      onlineSockets: _toInt(json['online_sockets'], 0),
       maxUsers: _toInt(json['max_users'], BbblConstants.maxUsersPerRoom),
+      roomCode: (json['room_code'] ?? '').toString().trim(),
+      dbEngine: (json['db_engine'] ?? 'Cloudflare Durable Objects SQLite').toString(),
+      updatedAt: DateTime.tryParse((json['updated_at'] ?? '').toString()),
     );
   }
 

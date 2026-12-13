@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 /// Immutable real-time chat message model synced via BbblRoom SQLite DO.
-/// Supports text, compressed photos (`data:image/...`), messenger voice notes
-/// (`data:audio/wav;base64,...`), edits, replies, reactions, and pinning.
+/// Supports text, compressed photos (`data:image/...`), voice notes
+/// (`data:audio/wav;base64,...`), file attachments (`__bbbl_file__:...`),
+/// edits, replies, reactions, and pinning.
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -19,6 +22,7 @@ class ChatMessage {
   });
 
   static const String voiceMetaPrefix = '__bbbl_voice__:';
+  static const String fileMetaPrefix = '__bbbl_file__:';
 
   final String id;
   final String senderId;
@@ -41,14 +45,66 @@ class ChatMessage {
   bool get hasAudio =>
       imageData != null && imageData!.startsWith('data:audio/');
 
+  bool get hasFile =>
+      body.startsWith(fileMetaPrefix) && imageData != null && imageData!.isNotEmpty;
+
   bool get hasImage =>
-      imageData != null && imageData!.isNotEmpty && !hasAudio;
+      imageData != null && imageData!.isNotEmpty && !hasAudio && !hasFile;
 
   bool get hasText =>
-      body.trim().isNotEmpty && !body.startsWith(voiceMetaPrefix);
+      body.trim().isNotEmpty &&
+      !body.startsWith(voiceMetaPrefix) &&
+      !body.startsWith(fileMetaPrefix);
+
+  Map<String, dynamic> get _fileMeta {
+    if (!body.startsWith(fileMetaPrefix)) return const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(body.substring(fileMetaPrefix.length));
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return const <String, dynamic>{};
+  }
+
+  String get fileName {
+    final n = (_fileMeta['name'] ?? '').toString().trim();
+    return n.isNotEmpty ? n : 'attachment.bin';
+  }
+
+  int get fileSizeBytes {
+    final s = _fileMeta['size'];
+    if (s is int) return s;
+    if (s is num) return s.toInt();
+    return int.tryParse(s?.toString() ?? '') ?? 0;
+  }
+
+  String get fileMime {
+    final m = (_fileMeta['mime'] ?? '').toString().trim();
+    return m.isNotEmpty ? m : 'application/octet-stream';
+  }
+
+  String get fileExtension {
+    final name = fileName;
+    final dot = name.lastIndexOf('.');
+    if (dot < 0 || dot >= name.length - 1) return 'FILE';
+    final ext = name.substring(dot + 1).toUpperCase();
+    return ext.length > 5 ? ext.substring(0, 5) : ext;
+  }
+
+  static String encodeFileMeta({
+    required String name,
+    required int sizeBytes,
+    String mime = 'application/octet-stream',
+  }) {
+    return '$fileMetaPrefix${jsonEncode(<String, dynamic>{
+      'name': name,
+      'size': sizeBytes,
+      'mime': mime,
+    })}';
+  }
 
   String get previewText {
     if (hasAudio) return 'Voice message (${audioDurationSeconds}s)';
+    if (hasFile) return 'File: $fileName';
     if (hasText) return body;
     if (hasImage) return 'Photo';
     return '';

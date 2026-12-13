@@ -440,7 +440,15 @@ class _PresenceSidebarState extends State<PresenceSidebar> {
                   icon: Badge(
                     isLabelVisible: c.activeScheduleCount > 0,
                     backgroundColor: BbblColors.primary,
-                    label: Text('${c.activeScheduleCount}', style: const TextStyle(fontSize: 10)),
+                    textColor: BbblColors.bg,
+                    label: Text(
+                      '${c.activeScheduleCount}',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: BbblColors.bg,
+                      ),
+                    ),
                     child: const BbblIcon('schedule', size: 18, color: BbblColors.textSecondary),
                   ),
                 ),
