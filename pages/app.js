@@ -246,7 +246,6 @@
       if (dict[key]) el.setAttribute('placeholder', dict[key]);
     });
 
-    $('self-status-text').textContent = dict.status_labels[state.status];
     renderFaq();
   }
 
@@ -577,77 +576,6 @@
       btn.addEventListener('click', () => switchLanguage(btn.dataset.setLang));
     });
 
-    // Sliding preview tabs (smooth OUT -> swap -> IN)
-    const tabsWrap = $('preview-tabs');
-    let tabTimer = null;
-    document.querySelectorAll('.preview-tab').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (state.tab === btn.dataset.tab) return;
-        const outgoing = state.tab === 'chat' ? $('panel-chat') : $('panel-proxy');
-        const incoming = btn.dataset.tab === 'chat' ? $('panel-chat') : $('panel-proxy');
-        state.tab = btn.dataset.tab;
-        if (tabsWrap) tabsWrap.dataset.tab = state.tab;
-        document.querySelectorAll('.preview-tab').forEach((b) => b.classList.toggle('active', b === btn));
-        clearTimeout(tabTimer);
-        if (outgoing) outgoing.classList.add('panel-out');
-        tabTimer = setTimeout(() => {
-          if (outgoing) {
-            outgoing.style.display = 'none';
-            outgoing.classList.remove('panel-out');
-          }
-          if (incoming) {
-            incoming.classList.add('panel-out');
-            incoming.style.display = 'flex';
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => incoming.classList.remove('panel-out'));
-            });
-          }
-        }, 160);
-      });
-    });
-
-    // Status pills
-    document.querySelectorAll('#status-switcher .status-pill-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.status = btn.dataset.status;
-        document.querySelectorAll('#status-switcher .status-pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        const dot = $('self-status-dot');
-        dot.className = `status-dot status-${state.status}`;
-        const label = i18n[state.lang].status_labels[state.status];
-        $('self-status-text').textContent = label;
-        showToast(`${i18n[state.lang].toast_status} ${label}`);
-      });
-    });
-
-    // Live interactive chat + simulated partner typing reply
-    $('chat-form').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const input = $('chat-input');
-      const val = input.value.trim();
-      if (!val) return;
-      const now = new Date();
-      const hh = String(now.getHours()).padStart(2, '0');
-      const mm = String(now.getMinutes()).padStart(2, '0');
-      state.messages.push({ id: `m${Date.now()}`, sender: 'me', type: 'text', text: val, time: `${hh}:${mm}`, reactions: [] });
-      input.value = '';
-      state.partnerTyping = true;
-      renderChat();
-
-      const isFa = rtlRegex.test(val) || state.lang === 'fa';
-      setTimeout(() => {
-        state.partnerTyping = false;
-        state.messages.push({
-          id: `r${Date.now()}`,
-          sender: 'peer',
-          type: 'text',
-          text: isFa ? 'عالیه! الان آنلاینم ⚡' : 'Got it! Ready when you are ⚡',
-          time: `${hh}:${mm}`,
-          reactions: ['👍'],
-        });
-        renderChat();
-      }, 850);
-    });
-
     // Spotlight mouse tracking on bento cards
     document.querySelectorAll('.bento-card').forEach((card) => {
       card.addEventListener('mousemove', (e) => {
@@ -669,7 +597,7 @@
     const modal = $('changelog-modal');
     $('open-changelog')?.addEventListener('click', () => modal.classList.add('open'));
     $('hero-notes-btn')?.addEventListener('click', () => modal.classList.add('open'));
-    $('close-changelog').addEventListener('click', () => modal.classList.remove('open'));
+    $('close-changelog')?.addEventListener('click', () => modal.classList.remove('open'));
     modal.addEventListener('click', (e) => {
       if (e.target === modal) modal.classList.remove('open');
     });
