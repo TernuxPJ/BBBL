@@ -2,71 +2,71 @@
 
 @font-face {
   font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Regular.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Inter-Regular.ttf?v=1.0.18') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 @font-face {
   font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Medium.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Inter-Medium.ttf?v=1.0.18') format('truetype');
   font-weight: 500;
   font-display: swap;
 }
 @font-face {
   font-family: 'Inter';
-  src: url('./assets/fonts/Inter-SemiBold.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Inter-SemiBold.ttf?v=1.0.18') format('truetype');
   font-weight: 600;
   font-display: swap;
 }
 @font-face {
   font-family: 'Inter';
-  src: url('./assets/fonts/Inter-Bold.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Inter-Bold.ttf?v=1.0.18') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.18') format('truetype');
   font-weight: 400;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Medium.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Medium.ttf?v=1.0.18') format('truetype');
   font-weight: 500;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-SemiBold.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-SemiBold.ttf?v=1.0.18') format('truetype');
   font-weight: 600;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'Vazirmatn';
-  src: url('./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.18') format('truetype');
   font-weight: 700;
   font-display: swap;
   font-style: normal;
 }
 @font-face {
   font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.18') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 @font-face {
   font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Medium.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/JetBrainsMono-Medium.ttf?v=1.0.18') format('truetype');
   font-weight: 500;
   font-display: swap;
 }
 @font-face {
   font-family: 'JetBrainsMono';
-  src: url('./assets/fonts/JetBrainsMono-Bold.ttf?v=1.0.17') format('truetype');
+  src: url('./assets/fonts/JetBrainsMono-Bold.ttf?v=1.0.18') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
@@ -444,7 +444,7 @@ html[dir="rtl"] .hero h1 {
   gap: 16px;
   font-size: 12.5px;
   color: var(--text-muted);
-  margin-bottom: 48px;
+  margin-bottom: 8px;
 }
 
 .hero-meta button {

@@ -259,8 +259,6 @@
       state.lang = nextLang;
       try { localStorage.setItem('bbbl_lang', nextLang); } catch (_) {}
       applyTranslations();
-      renderChat();
-      renderProxies();
       applyReleaseInfo();
     };
 
@@ -729,8 +727,6 @@
   // Boot
   applyTranslations();
   applyReleaseInfo();
-  renderChat();
-  renderProxies();
   wireEvents();
   fetchLatestRelease();
 })();

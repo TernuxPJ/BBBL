@@ -9,7 +9,7 @@
   <title>BBBL — Private 2-Person Desktop Messenger</title>
   <meta name="description" content="BBBL is a private, real-time 2-person Windows desktop messenger with voice messages, live presence, Apple emojis, Telegram-style proxy support (SOCKS5 / HTTP / MTProto), and 1-click self-hosted relay." />
   <link rel="canonical" href="https://bbbl.ir/" />
-  <link rel="icon" href="./favicon.ico?v=1.0.17" />
+  <link rel="icon" href="./favicon.ico?v=1.0.18" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://bbbl.ir/" />
   <meta property="og:title" content="BBBL — Private 2-Person Desktop Messenger" />
@@ -17,12 +17,12 @@
   <meta property="og:image" content="https://bbbl.ir/assets/branding/bbbl_banner.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="theme-color" content="#08080A" />
-  <link rel="preload" href="./assets/fonts/Inter-Regular.ttf?v=1.0.17" as="font" type="font/ttf" crossorigin />
-  <link rel="preload" href="./assets/fonts/Inter-Bold.ttf?v=1.0.17" as="font" type="font/ttf" crossorigin />
-  <link rel="preload" href="./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.17" as="font" type="font/ttf" crossorigin />
-  <link rel="preload" href="./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.17" as="font" type="font/ttf" crossorigin />
-  <link rel="preload" href="./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.17" as="font" type="font/ttf" crossorigin />
-  <link rel="stylesheet" href="./styles.css?v=1.0.17" />
+  <link rel="preload" href="./assets/fonts/Inter-Regular.ttf?v=1.0.18" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Inter-Bold.ttf?v=1.0.18" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.18" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.18" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.18" as="font" type="font/ttf" crossorigin />
+  <link rel="stylesheet" href="./styles.css?v=1.0.18" />
 </head>
 <body>
     <!-- Initial Font & App Preloader -->
@@ -94,91 +94,6 @@
             <button type="button" id="open-changelog" data-i18n="hero_changelog">Release Notes</button>
           </div>
 
-          <!-- Interactive React-like Desktop Preview -->
-          <div class="preview-shell hero-stagger" style="--d:360ms;" id="interactive-preview">
-            <div class="preview-titlebar">
-              <div class="preview-brand">
-                <img src="assets/branding/bbbl_logo.png" alt="BBBL" />
-                <span>BBBL</span>
-                <span class="mono" style="color:var(--text-muted);font-weight:500;">#BBBL-01</span>
-              </div>
-
-              <div class="preview-tabs" id="preview-tabs" data-tab="chat" role="tablist">
-                <div class="preview-tab-thumb" aria-hidden="true"></div>
-                <button class="preview-tab active" data-tab="chat" type="button" data-i18n="tab_chat">Chat</button>
-                <button class="preview-tab" data-tab="proxy" type="button" data-i18n="tab_proxy">Proxy</button>
-              </div>
-
-              <div class="preview-win-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
-              </div>
-            </div>
-
-            <div class="preview-body">
-              <aside class="preview-sidebar">
-                <div class="sidebar-card">
-                  <div class="user-row">
-                    <div class="avatar-circle">
-                      <span>M</span>
-                      <span class="status-dot status-online" id="self-status-dot"></span>
-                    </div>
-                    <div>
-                      <div class="user-name" data-i18n="demo_you">You</div>
-                      <div class="user-sub" id="self-status-text">Online · At Desk</div>
-                    </div>
-                  </div>
-                  <div class="status-pills" id="status-switcher">
-                    <button type="button" class="status-pill-btn active" data-status="online" data-i18n="st_online">Online</button>
-                    <button type="button" class="status-pill-btn" data-status="gaming" data-i18n="st_gaming">Gaming</button>
-                    <button type="button" class="status-pill-btn" data-status="idle" data-i18n="st_afk">AFK</button>
-                    <button type="button" class="status-pill-btn" data-status="busy" data-i18n="st_busy">Busy</button>
-                  </div>
-                </div>
-
-                <div class="sidebar-card">
-                  <div class="user-row">
-                    <div class="avatar-circle">
-                      <span>S</span>
-                      <span class="status-dot status-gaming"></span>
-                    </div>
-                    <div>
-                      <div class="user-name" data-i18n="demo_partner">Partner</div>
-                      <div class="user-sub" data-i18n="demo_partner_sub">In Game · Live</div>
-                    </div>
-                  </div>
-                  <div class="game-pill">
-                    <span>Counter-Strike 2</span>
-                    <span class="mono" style="color:var(--text-2);">42m</span>
-                  </div>
-                </div>
-
-                <div class="room-chip">
-                  <span style="color:var(--text-2);" data-i18n="demo_route">Route</span>
-                  <span class="mono" id="active-route-label" style="color:var(--online);">SOCKS5 · 48ms</span>
-                </div>
-              </aside>
-
-              <div class="preview-main-wrap">
-                <!-- Chat Tab -->
-                <div class="preview-main" id="panel-chat">
-                  <div class="chat-feed" id="chat-feed"></div>
-                  <form class="chat-composer" id="chat-form">
-                    <input type="text" id="chat-input" autocomplete="off" placeholder="Try typing a message in English or فارسی (click any bubble to react)..." data-i18n-placeholder="demo_placeholder" />
-                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="demo_send">Send</button>
-                  </form>
-                </div>
-
-                <!-- Proxy Tab -->
-                <div class="preview-main" id="panel-proxy" style="display:none;">
-                  <div style="margin-bottom:12px;">
-                    <div style="font-size:14px;font-weight:600;margin-bottom:4px;" data-i18n="proxy_panel_title">Telegram-Style Proxy Manager</div>
-                    <div style="font-size:12.5px;color:var(--text-2);" data-i18n="proxy_panel_sub">Switch routes instantly with live latency checks and auto-failover.</div>
-                  </div>
-                  <div class="proxy-list" id="proxy-list"></div>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -330,6 +245,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=1.0.17" defer></script>
+  <script src="./app.js?v=1.0.18" defer></script>
 </body>
 </html>

@@ -199,9 +199,13 @@ jobs:
           $tag = "${{ steps.version.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if (-not (git tag --list $tag)) {
-            git tag -a $tag -m "Release $tag"
+          git fetch --tags --force
+          $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ([string]::IsNullOrWhiteSpace($remoteTag)) {
+            git tag -f -a $tag -m "Release $tag"
             git push origin $tag
+          } else {
+            Write-Host "Tag $tag already exists on origin — proceeding to publish release."
           }
 
       - name: Publish GitHub Release
