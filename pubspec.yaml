@@ -35,6 +35,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/
+    - assets/emojis/apple/
     - assets/games/
     - assets/icons/
     - assets/relay/

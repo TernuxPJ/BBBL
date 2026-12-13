@@ -118,6 +118,15 @@ jobs:
             Write-Host "Discord detectable API unreachable during CI; using committed built-in assets/games/detectable_games.json"
           }
 
+      - name: Bundle Apple Emoji PNG set (emoji-datasource-apple)
+        shell: pwsh
+        run: |
+          try {
+            python scripts/fetch_apple_emojis.py
+          } catch {
+            Write-Host "Apple emoji download skipped/unreachable; continuing with fallback."
+          }
+
       - name: Fetch Flutter dependencies
         shell: pwsh
         run: flutter pub get

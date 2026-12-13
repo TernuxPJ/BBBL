@@ -43,14 +43,25 @@ class ImageCompressor {
     return 'data:image/jpeg;base64,${base64Encode(jpg)}';
   }
 
-  /// Decodes a `data:image/...;base64,...` URI or raw base64 string into bytes.
+  static final Map<String, Uint8List> _decodeCache = <String, Uint8List>{};
+  static const int _maxCacheEntries = 64;
+
+  /// Decodes a `data:image/...;base64,...` URI or raw base64 string into bytes
+  /// with an in-memory LRU cache to prevent image flicker & scroll jumps on rebuild.
   static Uint8List? decodeDataUri(String? dataUri) {
     if (dataUri == null || dataUri.trim().isEmpty) return null;
+    final trimmed = dataUri.trim();
+    final cached = _decodeCache[trimmed];
+    if (cached != null) return cached;
     try {
-      final trimmed = dataUri.trim();
       final commaIndex = trimmed.indexOf(',');
       final payload = commaIndex >= 0 ? trimmed.substring(commaIndex + 1) : trimmed;
-      return base64Decode(payload);
+      final bytes = base64Decode(payload);
+      if (_decodeCache.length >= _maxCacheEntries) {
+        _decodeCache.remove(_decodeCache.keys.first);
+      }
+      _decodeCache[trimmed] = bytes;
+      return bytes;
     } catch (_) {
       return null;
     }

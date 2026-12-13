@@ -14,6 +14,7 @@ import '../../core/utils/image_compressor.dart';
 import '../../core/utils/text_direction_helper.dart';
 import '../../services/audio_stt_service.dart';
 import '../../services/ws_service.dart';
+import '../../widgets/apple_emoji.dart';
 import '../../widgets/bbbl_avatar.dart';
 import '../../widgets/bbbl_button.dart';
 import '../../widgets/bbbl_icon.dart';
@@ -96,10 +97,17 @@ class _ChatPanelState extends State<ChatPanel> {
     super.dispose();
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool animate = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      if (!_scrollCtrl.hasClients) return;
+      if (animate && _scrollCtrl.position.pixels > 40) {
+        _scrollCtrl.animateTo(
+          0.0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _scrollCtrl.jumpTo(0.0);
       }
     });
   }
@@ -286,6 +294,39 @@ class _ChatPanelState extends State<ChatPanel> {
     _scrollToBottom();
   }
 
+  void _insertEmojiIntoComposer(String emoji) {
+    final text = _inputCtrl.text;
+    final sel = _inputCtrl.selection;
+    final start = sel.isValid && sel.start >= 0 ? sel.start : text.length;
+    final end = sel.isValid && sel.end >= 0 ? sel.end : text.length;
+    final next = text.replaceRange(start, end, emoji);
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+    _onInputChanged(next);
+    _inputFocus.requestFocus();
+  }
+
+  void _openComposerEmojiPicker() {
+    showAppleEmojiPicker(
+      context,
+      title: 'Insert Apple Emoji',
+      onSelected: _insertEmojiIntoComposer,
+    );
+  }
+
+  void _openReactionEmojiPicker(ChatMessage msg) {
+    showAppleEmojiPicker(
+      context,
+      title: 'Add Reaction',
+      onSelected: (emoji) => widget.controller.reactMessage(
+        messageId: msg.id,
+        emoji: emoji,
+      ),
+    );
+  }
+
   void _copyMessage(ChatMessage msg) {
     final text = msg.hasText ? msg.body : msg.previewText;
     if (text.isEmpty) return;
@@ -295,8 +336,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
   void _onScrollChanged() {
     if (!_scrollCtrl.hasClients) return;
-    final distFromBottom =
-        _scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels;
+    final distFromBottom = _scrollCtrl.position.pixels;
     final shouldShow = distFromBottom > 240;
     if (shouldShow != _showJumpToBottom) {
       setState(() => _showJumpToBottom = shouldShow);
@@ -491,19 +531,30 @@ class _ChatPanelState extends State<ChatPanel> {
           height: 36,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: BbblConstants.quickReactions.map((emoji) {
-              return InkWell(
-                onTap: () {
-                  Navigator.of(context).pop('react:$emoji');
-                },
+            children: [
+              ...BbblConstants.quickReactions.map((emoji) {
+                return InkWell(
+                  onTap: () {
+                    Navigator.of(context).pop('react:$emoji');
+                  },
+                  borderRadius: BorderRadius.circular(6),
+                  splashFactory: NoSplash.splashFactory,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                    child: AppleEmoji(emoji, size: 19),
+                  ),
+                );
+              }),
+              InkWell(
+                onTap: () => Navigator.of(context).pop('react_picker'),
                 borderRadius: BorderRadius.circular(6),
                 splashFactory: NoSplash.splashFactory,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  child: Text(emoji, style: const TextStyle(fontSize: 16)),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Icon(Icons.add_reaction_outlined, size: 17, color: BbblColors.textSecondary),
                 ),
-              );
-            }).toList(),
+              ),
+            ],
           ),
         ),
         const PopupMenuDivider(height: 1),
@@ -522,7 +573,9 @@ class _ChatPanelState extends State<ChatPanel> {
     );
 
     if (selected == null) return;
-    if (selected.startsWith('react:')) {
+    if (selected == 'react_picker') {
+      _openReactionEmojiPicker(msg);
+    } else if (selected.startsWith('react:')) {
       widget.controller.reactMessage(messageId: msg.id, emoji: selected.substring(6));
     } else if (selected == 'reply') {
       _startReply(msg);
@@ -612,8 +665,13 @@ class _ChatPanelState extends State<ChatPanel> {
             .toList();
 
     if (allMessages.length != _lastMsgCount) {
+      final addedNew = allMessages.length > _lastMsgCount;
+      final newestIsMe = allMessages.isNotEmpty && allMessages.last.senderId == c.settings.userId;
+      final nearBottom = !_scrollCtrl.hasClients || _scrollCtrl.position.pixels < 140;
       _lastMsgCount = allMessages.length;
-      if (query.isEmpty) _scrollToBottom();
+      if (addedNew && query.isEmpty && (nearBottom || newestIsMe)) {
+        _scrollToBottom(animate: true);
+      }
     }
 
     final proxy = c.settings.proxySettings;
@@ -871,59 +929,69 @@ class _ChatPanelState extends State<ChatPanel> {
                       )
                     : Stack(
                         children: [
-                          ListView.builder(
-                            controller: _scrollCtrl,
-                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                            itemCount: visibleMessages.length,
-                            itemBuilder: (ctx, idx) {
-                              final msg = visibleMessages[idx];
-                              final prev = idx > 0 ? visibleMessages[idx - 1] : null;
-                              final msgDay = msg.timestamp.toLocal();
-                              final prevDay = prev?.timestamp.toLocal();
-                              final showDateHeader = prevDay == null ||
-                                  msgDay.year != prevDay.year ||
-                                  msgDay.month != prevDay.month ||
-                                  msgDay.day != prevDay.day;
-                              final grouped = !showDateHeader &&
-                                  prev != null &&
-                                  prev.senderId == msg.senderId &&
-                                  !msg.hasReply &&
-                                  msg.timestamp.difference(prev.timestamp).inMinutes < 5;
+                          SelectionArea(
+                            child: ListView.builder(
+                              key: const PageStorageKey<String>('bbbl_chat_feed'),
+                              controller: _scrollCtrl,
+                              reverse: true,
+                              physics: const ClampingScrollPhysics(),
+                              cacheExtent: 1200,
+                              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                              itemCount: visibleMessages.length,
+                              itemBuilder: (ctx, idx) {
+                                final msgIdx = visibleMessages.length - 1 - idx;
+                                final msg = visibleMessages[msgIdx];
+                                final prev = msgIdx > 0 ? visibleMessages[msgIdx - 1] : null;
+                                final msgDay = msg.timestamp.toLocal();
+                                final prevDay = prev?.timestamp.toLocal();
+                                final showDateHeader = prevDay == null ||
+                                    msgDay.year != prevDay.year ||
+                                    msgDay.month != prevDay.month ||
+                                    msgDay.day != prevDay.day;
+                                final grouped = !showDateHeader &&
+                                    prev != null &&
+                                    prev.senderId == msg.senderId &&
+                                    !msg.hasReply &&
+                                    msg.timestamp.difference(prev.timestamp).inMinutes < 5;
 
-                              final row = _DiscordMessageRow(
-                                msg: msg,
-                                isMe: msg.senderId == c.settings.userId,
-                                myUserId: c.settings.userId,
-                                grouped: grouped,
-                                avatarData: msg.senderId == c.settings.userId
-                                    ? c.settings.avatarData
-                                    : friend?.avatarData,
-                                playback: _playback,
-                                onToggleVoice: () => c.audioStt.togglePlayVoiceNote(
-                                  messageId: msg.id,
-                                  dataUri: msg.imageData!,
-                                  durationSeconds: msg.audioDurationSeconds,
-                                ),
-                                onDownloadMedia: () => _downloadMedia(msg),
-                                onOpenPhoto: () => _openPhotoViewer(msg),
-                                onReply: () => _startReply(msg),
-                                onEdit: () => _startEdit(msg),
-                                onCopy: () => _copyMessage(msg),
-                                onPin: () => c.pinMessage(messageId: msg.id, pinned: !msg.pinned),
-                                onDelete: () => _confirmDeleteMessage(msg),
-                                onReact: (emoji) => c.reactMessage(messageId: msg.id, emoji: emoji),
-                                onContextMenu: (pos) => _showMessageContextMenu(msg, pos),
-                              );
+                                final row = _DiscordMessageRow(
+                                  key: ValueKey<String>(msg.id),
+                                  msg: msg,
+                                  isMe: msg.senderId == c.settings.userId,
+                                  myUserId: c.settings.userId,
+                                  grouped: grouped,
+                                  avatarData: msg.senderId == c.settings.userId
+                                      ? c.settings.avatarData
+                                      : friend?.avatarData,
+                                  playback: _playback,
+                                  onToggleVoice: () => c.audioStt.togglePlayVoiceNote(
+                                    messageId: msg.id,
+                                    dataUri: msg.imageData!,
+                                    durationSeconds: msg.audioDurationSeconds,
+                                  ),
+                                  onDownloadMedia: () => _downloadMedia(msg),
+                                  onOpenPhoto: () => _openPhotoViewer(msg),
+                                  onReply: () => _startReply(msg),
+                                  onEdit: () => _startEdit(msg),
+                                  onCopy: () => _copyMessage(msg),
+                                  onPin: () => c.pinMessage(messageId: msg.id, pinned: !msg.pinned),
+                                  onDelete: () => _confirmDeleteMessage(msg),
+                                  onReact: (emoji) => c.reactMessage(messageId: msg.id, emoji: emoji),
+                                  onPickReaction: () => _openReactionEmojiPicker(msg),
+                                  onContextMenu: (pos) => _showMessageContextMenu(msg, pos),
+                                );
 
-                              if (!showDateHeader) return row;
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _buildDateSeparator(msgDay),
-                                  row,
-                                ],
-                              );
-                            },
+                                if (!showDateHeader) return row;
+                                return Column(
+                                  key: ValueKey<String>('day_${msg.id}'),
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    _buildDateSeparator(msgDay),
+                                    row,
+                                  ],
+                                );
+                              },
+                            ),
                           ),
                           if (_showJumpToBottom)
                             Positioned(
@@ -936,7 +1004,7 @@ class _ChatPanelState extends State<ChatPanel> {
                                   side: const BorderSide(color: BbblColors.border),
                                 ),
                                 child: InkWell(
-                                  onTap: _scrollToBottom,
+                                  onTap: () => _scrollToBottom(animate: true),
                                   borderRadius: BorderRadius.circular(20),
                                   splashFactory: NoSplash.splashFactory,
                                   child: const Padding(
@@ -1178,6 +1246,26 @@ class _ChatPanelState extends State<ChatPanel> {
               onTap: _pickPhoto,
               size: 36,
             ),
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Apple Emojis',
+              child: InkWell(
+                onTap: _openComposerEmojiPicker,
+                borderRadius: BorderRadius.circular(8),
+                splashFactory: NoSplash.splashFactory,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: BbblColors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: BbblColors.border),
+                  ),
+                  child: const AppleEmoji('😀', size: 19),
+                ),
+              ),
+            ),
             const SizedBox(width: 6),
           ],
           Expanded(
@@ -1336,6 +1424,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
 class _DiscordMessageRow extends StatefulWidget {
   const _DiscordMessageRow({
+    super.key,
     required this.msg,
     required this.isMe,
     required this.myUserId,
@@ -1351,6 +1440,7 @@ class _DiscordMessageRow extends StatefulWidget {
     required this.onPin,
     required this.onDelete,
     required this.onReact,
+    required this.onPickReaction,
     required this.onContextMenu,
   });
 
@@ -1369,6 +1459,7 @@ class _DiscordMessageRow extends StatefulWidget {
   final VoidCallback onPin;
   final VoidCallback onDelete;
   final ValueChanged<String> onReact;
+  final VoidCallback onPickReaction;
   final ValueChanged<Offset> onContextMenu;
 
   @override
@@ -1527,8 +1618,9 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                             padding: const EdgeInsets.only(top: 2),
                             child: Directionality(
                               textDirection: textDir,
-                              child: SelectableText(
+                              child: AppleEmojiText(
                                 msg.body,
+                                textDirection: textDir,
                                 style: TextDirectionHelper.adaptiveStyle(
                                   msg.body,
                                   fontSize: 13.5,
@@ -1577,12 +1669,20 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                                         color: reactedByMe ? Colors.white : BbblColors.border,
                                       ),
                                     ),
-                                    child: Text(
-                                      '${entry.key} ${entry.value.length}',
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: BbblColors.textPrimary,
-                                      ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        AppleEmoji(entry.key, size: 15),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          '${entry.value.length}',
+                                          style: BbblTheme.monoStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: BbblColors.textPrimary,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 );
@@ -1611,8 +1711,9 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final emoji in const ['👍', '❤️', '😂'])
+                      for (final emoji in const ['👍', '❤️', '😂', '🔥', '😮'])
                         _hoverEmojiBtn(emoji, () => widget.onReact(emoji)),
+                      _hoverIconBtn(Icons.add_reaction_outlined, 'More Reactions', widget.onPickReaction),
                       Container(
                         width: 1,
                         height: 16,
@@ -1658,7 +1759,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
       splashFactory: NoSplash.splashFactory,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-        child: Text(emoji, style: const TextStyle(fontSize: 13)),
+        child: AppleEmoji(emoji, size: 16),
       ),
     );
   }
@@ -1765,7 +1866,7 @@ class _DiscordMessageRowState extends State<_DiscordMessageRow> {
         borderRadius: BorderRadius.circular(9),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 320, maxHeight: 240),
-          child: Image.memory(bytes, fit: BoxFit.cover),
+          child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
         ),
       ),
     );

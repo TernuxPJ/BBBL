@@ -1,0 +1,52 @@
+name: Deploy BBBL Website (bbbl.ir)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pages/**'
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-bbbl-ir
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy pages/ to GitHub Pages (bbbl.ir)
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bundle Apple Emoji PNG set for bbbl.ir
+        run: python3 scripts/fetch_apple_emojis.py || echo "Apple emoji fetch skipped"
+
+      - name: Verify pages/ CNAME & assets
+        run: |
+          test -f pages/index.html
+          test -f pages/styles.css
+          test -f pages/app.js
+          test -f pages/CNAME
+          grep -qx "bbbl.ir" pages/CNAME
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload pages/ artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

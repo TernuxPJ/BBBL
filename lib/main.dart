@@ -4,9 +4,11 @@ import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'core/app_controller.dart';
 import 'core/theme/bbbl_theme.dart';
+import 'widgets/apple_emoji.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppleEmojiRegistry.init();
 
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     await windowManager.ensureInitialized();

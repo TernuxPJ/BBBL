@@ -1,0 +1,367 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../core/theme/bbbl_theme.dart';
+
+/// Fast O(1) registry of locally bundled Apple emoji PNGs (`assets/emojis/apple/*.png`).
+class AppleEmojiRegistry {
+  AppleEmojiRegistry._();
+
+  static const String _prefix = 'assets/emojis/apple/';
+  static final Set<String> _available = <String>{};
+  static bool _initialized = false;
+
+  /// Loads all bundled Apple emoji asset paths from Flutter's AssetManifest once at startup.
+  static Future<void> init() async {
+    if (_initialized) return;
+    _initialized = true;
+    try {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      for (final key in manifest.listAssets()) {
+        if (key.startsWith(_prefix) && key.endsWith('.png')) {
+          _available.add(key);
+        }
+      }
+    } catch (_) {
+      // Graceful fallback to native font glyphs if manifest cannot be read.
+    }
+  }
+
+  /// Resolves a Unicode emoji grapheme cluster to its bundled Apple PNG asset path, or null.
+  static String? resolveAsset(String cluster) {
+    if (_available.isEmpty || cluster.isEmpty) return null;
+
+    // Fast path: skip pure ASCII / standard Latin / Persian characters.
+    final first = cluster.runes.first;
+    if (first < 0x2000 &&
+        first != 0x00A9 &&
+        first != 0x00AE &&
+        !(first >= 0x0030 && first <= 0x0039) &&
+        first != 0x0023 &&
+        first != 0x002A) {
+      return null;
+    }
+
+    final exactHex = cluster.runes
+        .map((r) => r.toRadixString(16).toLowerCase())
+        .join('-');
+    final exactPath = '$_prefix$exactHex.png';
+    if (_available.contains(exactPath)) return exactPath;
+
+    // Many single-codepoint emojis in emoji-datasource-apple omit fe0f.
+    final noFe0fHex = cluster.runes
+        .where((r) => r != 0xFE0F)
+        .map((r) => r.toRadixString(16).toLowerCase())
+        .join('-');
+    if (noFe0fHex.isNotEmpty && noFe0fHex != exactHex) {
+      final noFe0fPath = '$_prefix$noFe0fHex.png';
+      if (_available.contains(noFe0fPath)) return noFe0fPath;
+    }
+
+    // Some keycap/heart symbols include fe0f in filename when input omitted it.
+    if (!exactHex.contains('fe0f')) {
+      final withFe0fPath = '$_prefix$exactHex-fe0f.png';
+      if (_available.contains(withFe0fPath)) return withFe0fPath;
+    }
+
+    return null;
+  }
+}
+
+/// Renders a single Apple emoji PNG (with crisp text fallback if asset is absent).
+class AppleEmoji extends StatelessWidget {
+  const AppleEmoji(
+    this.emoji, {
+    super.key,
+    this.size = 20,
+  });
+
+  final String emoji;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = AppleEmojiRegistry.resolveAsset(emoji);
+    if (asset != null) {
+      return Image.asset(
+        asset,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => Text(
+          emoji,
+          style: TextStyle(fontSize: size * 0.85, height: 1.0),
+        ),
+      );
+    }
+    return Text(
+      emoji,
+      style: TextStyle(fontSize: size * 0.85, height: 1.0),
+    );
+  }
+}
+
+/// Renders bilingual text with every Unicode emoji seamlessly replaced by its bundled Apple PNG.
+class AppleEmojiText extends StatelessWidget {
+  const AppleEmojiText(
+    this.text, {
+    super.key,
+    required this.style,
+    this.textDirection,
+    this.maxLines,
+    this.overflow,
+  });
+
+  final String text;
+  final TextStyle style;
+  final TextDirection? textDirection;
+  final int? maxLines;
+  final TextOverflow? overflow;
+
+  @override
+  Widget build(BuildContext context) {
+    final emojiSize = (style.fontSize ?? 13.5) * 1.24;
+    final spans = <InlineSpan>[];
+    final buf = StringBuffer();
+    var hasAppleEmoji = false;
+
+    for (final cluster in text.characters) {
+      final asset = AppleEmojiRegistry.resolveAsset(cluster);
+      if (asset != null) {
+        hasAppleEmoji = true;
+        if (buf.isNotEmpty) {
+          spans.add(TextSpan(text: buf.toString()));
+          buf.clear();
+        }
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1),
+              child: Image.asset(
+                asset,
+                width: emojiSize,
+                height: emojiSize,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+              ),
+            ),
+          ),
+        );
+      } else {
+        buf.write(cluster);
+      }
+    }
+
+    if (!hasAppleEmoji) {
+      return Text(
+        text,
+        style: style,
+        textDirection: textDirection,
+        maxLines: maxLines,
+        overflow: overflow,
+      );
+    }
+
+    if (buf.isNotEmpty) {
+      spans.add(TextSpan(text: buf.toString()));
+    }
+
+    return Text.rich(
+      TextSpan(style: style, children: spans),
+      textDirection: textDirection,
+      maxLines: maxLines,
+      overflow: overflow ?? TextOverflow.clip,
+    );
+  }
+}
+
+/// Monochrome Black & White Apple Emoji Picker for chat composer and message reactions.
+Future<void> showAppleEmojiPicker(
+  BuildContext context, {
+  required ValueChanged<String> onSelected,
+  String title = 'Apple Emojis',
+}) {
+  return showBbblAnimatedDialog<void>(
+    context: context,
+    barrierLabel: title,
+    builder: (ctx) => _AppleEmojiPickerDialog(
+      title: title,
+      onSelected: (emoji) {
+        Navigator.of(ctx).pop();
+        onSelected(emoji);
+      },
+    ),
+  );
+}
+
+class _AppleEmojiPickerDialog extends StatefulWidget {
+  const _AppleEmojiPickerDialog({
+    required this.title,
+    required this.onSelected,
+  });
+
+  final String title;
+  final ValueChanged<String> onSelected;
+
+  @override
+  State<_AppleEmojiPickerDialog> createState() => _AppleEmojiPickerDialogState();
+}
+
+class _AppleEmojiPickerDialogState extends State<_AppleEmojiPickerDialog> {
+  int _tab = 0;
+
+  static const List<({String label, String icon, List<String> emojis})> _categories = [
+    (
+      label: 'Smileys',
+      icon: '😀',
+      emojis: [
+        '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂',
+        '🙂', '😉', '😊', '😇', '🥰', '😍', '🤩', '😘',
+        '😋', '😛', '😜', '🤪', '😝', '🤑', '🤗', '🤭',
+        '🤫', '🤔', '🫡', '🤐', '🤨', '😐', '😑', '😶',
+        '😏', '😒', '🙄', '😬', '😮‍💨', '😌', '😔', '😪',
+        '😴', '😷', '🤒', '🥵', '🥶', '🥴', '😵', '🤯',
+        '🤠', '🥳', '🥸', '😎', '🤓', '🧐', '😕', '😟',
+        '😮', '😯', '😲', '😳', '🥺', '🥹', '😢', '😭',
+        '😱', '😖', '😞', '😓', '😤', '😡', '🤬', '💀',
+      ],
+    ),
+    (
+      label: 'Gestures',
+      icon: '👍',
+      emojis: [
+        '👍', '👎', '👌', '🤌', '🤏', '✌️', '🤞', '🫰',
+        '🤟', '🤘', '🤙', '👈', '👉', '👆', '👇', '☝️',
+        '👋', '🤚', '🖐️', '✋', '🖖', '👏', '🙌', '🫶',
+        '👐', '🤲', '🤝', '🙏', '✍️', '💪', '👀', '🧠',
+      ],
+    ),
+    (
+      label: 'Hearts',
+      icon: '❤️',
+      emojis: [
+        '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍',
+        '🤎', '💔', '❤️‍🔥', '❤️‍🩹', '💕', '💞', '💓', '💗',
+        '💖', '💘', '💝', '💟', '💋', '💌', '🌹', '🥀',
+      ],
+    ),
+    (
+      label: 'Reactions',
+      icon: '🔥',
+      emojis: [
+        '🔥', '✨', '⭐', '🌟', '💫', '⚡', '💥', '💯',
+        '🎉', '🎊', '🎈', '🏆', '🥇', '🎯', '🚀', '💎',
+        '👑', '🎵', '🎶', '🔔', '✅', '❌', '❓', '❗',
+      ],
+    ),
+    (
+      label: 'Gaming',
+      icon: '🎮',
+      emojis: [
+        '🎮', '🕹️', '🎧', '💻', '🖥️', '⌨️', '🖱️', '📱',
+        '⚔️', '🛡️', '🏹', '💣', '🧨', '🎲', '♟️', '🧩',
+        '☕', '🍕', '🍔', '🍟', '🍿', '🍩', '🥤', '🌙',
+      ],
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _categories[_tab];
+    return Dialog(
+      backgroundColor: BbblColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: BbblColors.border),
+      ),
+      child: SizedBox(
+        width: 396,
+        height: 410,
+        child: Column(
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
+              child: Row(
+                children: [
+                  Text(
+                    widget.title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: BbblColors.textPrimary,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close, size: 17),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: BbblColors.border),
+            // Category Tabs
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: [
+                  for (var i = 0; i < _categories.length; i++)
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _tab = i),
+                        borderRadius: BorderRadius.circular(8),
+                        splashFactory: NoSplash.splashFactory,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          decoration: BoxDecoration(
+                            color: _tab == i ? BbblColors.surfaceHover : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _tab == i ? BbblColors.border : Colors.transparent,
+                            ),
+                          ),
+                          child: Center(
+                            child: AppleEmoji(_categories[i].icon, size: 20),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: BbblColors.borderSubtle),
+            // Grid
+            Expanded(
+              child: GridView.builder(
+                padding: const EdgeInsets.all(12),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 8,
+                  mainAxisSpacing: 6,
+                  crossAxisSpacing: 6,
+                ),
+                itemCount: current.emojis.length,
+                itemBuilder: (ctx, idx) {
+                  final emoji = current.emojis[idx];
+                  return InkWell(
+                    onTap: () => widget.onSelected(emoji),
+                    borderRadius: BorderRadius.circular(8),
+                    splashFactory: NoSplash.splashFactory,
+                    hoverColor: BbblColors.surfaceHover,
+                    child: Center(
+                      child: AppleEmoji(emoji, size: 26),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
