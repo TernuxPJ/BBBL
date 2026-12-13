@@ -90,6 +90,8 @@ class BbblTheme {
   static const List<String> fontFallback = <String>[
     fontPersian,
     fontSans,
+    'Segoe UI Emoji',
+    'Segoe UI Symbol',
   ];
 
   static TextStyle monoStyle({

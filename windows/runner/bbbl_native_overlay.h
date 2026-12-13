@@ -49,6 +49,14 @@ class BbblNativeOverlay {
   };
 
   void RegisterClasses();
+  void LoadBundledFonts();
+  std::unique_ptr<Gdiplus::Font> MakeFont(const wchar_t* preferred_family,
+                                          const wchar_t* fallback_family,
+                                          float size_pt,
+                                          INT style) const;
+  std::unique_ptr<Gdiplus::Font> MakeTextFont(const std::wstring& text,
+                                              float size_pt,
+                                              INT style) const;
   void ApplyRoundedCorners(HWND hwnd);
   void SendActionToDart(const std::string& method, const std::string& action);
 
@@ -66,6 +74,7 @@ class BbblNativeOverlay {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   ULONG_PTR gdiplus_token_ = 0;
+  std::unique_ptr<Gdiplus::PrivateFontCollection> font_collection_;
 
   // Toast state
   HWND toast_hwnd_ = nullptr;

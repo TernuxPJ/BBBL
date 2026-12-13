@@ -204,6 +204,7 @@ class _BbblToastState extends State<BbblToast> with TickerProviderStateMixin {
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                             fontFamily: BbblTheme.fontSans,
+                                            fontFamilyFallback: BbblTheme.fontFallback,
                                             fontSize: 13.5,
                                             fontWeight: FontWeight.w700,
                                             color: BbblColors.textPrimary,

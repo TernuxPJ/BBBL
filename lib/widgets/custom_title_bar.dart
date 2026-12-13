@@ -98,6 +98,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
                         'BBBL',
                         style: TextStyle(
                           fontFamily: BbblTheme.fontSans,
+                          fontFamilyFallback: BbblTheme.fontFallback,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.4,

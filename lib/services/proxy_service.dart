@@ -17,17 +17,35 @@ class ProxyCheckResult {
   final String detail;
 }
 
+class ProxyHttpResponse {
+  const ProxyHttpResponse({
+    required this.statusCode,
+    required this.body,
+    this.routeLabel = 'Direct',
+  });
+
+  final int statusCode;
+  final String body;
+  final String routeLabel;
+}
+
 /// Pure Dart native proxy tunnel & latency engine for BBBL.
-/// Supports:
-/// - Direct WebSocket
-/// - Windows System Proxy (auto-read from registry / environment)
-/// - Custom SOCKS5 (RFC 1928 + RFC 1929 auth) full WSS/WS tunneling
-/// - Custom HTTP / WEB CONNECT full WSS/WS tunneling
-/// - MTProto proxy reachability & Telegram link compatibility + Auto-Switch failover
+/// Uses [RawSocket] + [RawSecureSocket.secure] with subscription handoff so
+/// upgrading a tunneled SOCKS5/HTTP socket to TLS + WebSocket never cancels
+/// or prematurely terminates the underlying TCP connection.
 class ProxyService {
   ProxyService._();
 
   static final Random _rng = Random.secure();
+
+  /// Returns a human-readable label for the current active proxy route.
+  static String describeRoute(ProxySettings settings) {
+    if (settings.mode == ProxyMode.disabled) return 'Direct';
+    if (settings.mode == ProxyMode.system) return 'System Proxy';
+    final active = settings.activeProxy;
+    if (active == null) return 'Direct (no custom proxy selected)';
+    return '${active.typeLabel} ${active.address}';
+  }
 
   /// Opens a `dart:io` [WebSocket] using the configured [ProxySettings].
   static Future<WebSocket> connectWebSocket(
@@ -36,38 +54,47 @@ class ProxyService {
     void Function(ProxyEntry used)? onProxySelected,
   }) async {
     if (settings.mode == ProxyMode.disabled) {
-      return WebSocket.connect(uri.toString()).timeout(const Duration(seconds: 12));
+      try {
+        return await WebSocket.connect(uri.toString())
+            .timeout(const Duration(seconds: 12));
+      } catch (directErr) {
+        // If direct TLS/WSS is interrupted (e.g. DPI/SNI reset) and Windows has a
+        // system proxy active (v2rayN, Clash, OryvexVPN, Nekoray), retry via it.
+        final sysProxy = await _detectSystemProxy();
+        if (sysProxy != null) {
+          try {
+            final ws = await _connectWebSocketViaProxy(uri, sysProxy);
+            onProxySelected?.call(sysProxy);
+            return ws;
+          } catch (_) {
+            // Fall through to report the original error clearly.
+          }
+        }
+        rethrow;
+      }
     }
 
     if (settings.mode == ProxyMode.system) {
       final sysProxy = await _detectSystemProxy();
       if (sysProxy != null) {
-        return _connectViaProxy(uri, sysProxy);
+        final ws = await _connectWebSocketViaProxy(uri, sysProxy);
+        onProxySelected?.call(sysProxy);
+        return ws;
       }
-      return WebSocket.connect(uri.toString()).timeout(const Duration(seconds: 12));
+      return WebSocket.connect(uri.toString())
+          .timeout(const Duration(seconds: 12));
     }
 
     // Custom proxy mode
-    final candidates = <ProxyEntry>[];
-    final active = settings.activeProxy;
-    if (active != null) candidates.add(active);
-    if (settings.autoSwitch) {
-      for (final p in settings.proxies) {
-        if (active == null || p.id != active.id) {
-          candidates.add(p);
-        }
-      }
-    }
-
+    final candidates = _buildCandidates(settings);
     if (candidates.isEmpty) {
-      return WebSocket.connect(uri.toString()).timeout(const Duration(seconds: 12));
+      return WebSocket.connect(uri.toString())
+          .timeout(const Duration(seconds: 12));
     }
 
     Object? lastError;
     for (final proxy in candidates) {
       if (!proxy.supportsWssTunnel) {
-        // MTProto relays speak Telegram MTProto framing rather than HTTP/WSS CONNECT.
-        // Verify reachability for status feedback, then continue to next tunnel if autoSwitch is on.
         lastError = StateError(
           'MTProto (${proxy.address}) only forwards Telegram DC traffic. '
           'Select a SOCKS5/HTTP proxy or enable Auto-switch to tunnel BBBL WSS.',
@@ -76,7 +103,7 @@ class ProxyService {
         throw lastError;
       }
       try {
-        final ws = await _connectViaProxy(uri, proxy);
+        final ws = await _connectWebSocketViaProxy(uri, proxy);
         onProxySelected?.call(proxy);
         return ws;
       } catch (e) {
@@ -87,21 +114,109 @@ class ProxyService {
     throw lastError ?? StateError('All configured proxies failed to connect.');
   }
 
+  /// Performs an HTTP/HTTPS GET request routed through [ProxySettings]
+  /// (Direct, Windows System Proxy, HTTP/WEB CONNECT, or SOCKS5).
+  static Future<ProxyHttpResponse> httpGet(
+    Uri uri,
+    ProxySettings settings, {
+    Map<String, String>? headers,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    if (settings.mode == ProxyMode.disabled) {
+      try {
+        return await _directHttpGet(uri, headers: headers, timeout: timeout);
+      } catch (directErr) {
+        final sysProxy = await _detectSystemProxy();
+        if (sysProxy != null) {
+          try {
+            return await _httpGetViaProxy(
+              uri,
+              sysProxy,
+              headers: headers,
+              timeout: timeout,
+            );
+          } catch (_) {}
+        }
+        rethrow;
+      }
+    }
+
+    if (settings.mode == ProxyMode.system) {
+      final sysProxy = await _detectSystemProxy();
+      if (sysProxy != null) {
+        return _httpGetViaProxy(
+          uri,
+          sysProxy,
+          headers: headers,
+          timeout: timeout,
+        );
+      }
+      return _directHttpGet(uri, headers: headers, timeout: timeout);
+    }
+
+    final candidates = _buildCandidates(settings);
+    if (candidates.isEmpty) {
+      return _directHttpGet(uri, headers: headers, timeout: timeout);
+    }
+
+    Object? lastError;
+    for (final proxy in candidates) {
+      if (!proxy.supportsWssTunnel) {
+        lastError = StateError(
+          'MTProto (${proxy.address}) cannot tunnel HTTPS requests. '
+          'Select a SOCKS5/HTTP proxy or enable Auto-switch.',
+        );
+        if (settings.autoSwitch) continue;
+        throw lastError;
+      }
+      try {
+        return await _httpGetViaProxy(
+          uri,
+          proxy,
+          headers: headers,
+          timeout: timeout,
+        );
+      } catch (e) {
+        lastError = e;
+        if (!settings.autoSwitch) rethrow;
+      }
+    }
+    throw lastError ?? StateError('All configured proxies failed for HTTP GET.');
+  }
+
+  static List<ProxyEntry> _buildCandidates(ProxySettings settings) {
+    final candidates = <ProxyEntry>[];
+    final active = settings.activeProxy;
+    if (active != null) candidates.add(active);
+    if (settings.autoSwitch) {
+      for (final p in settings.proxies) {
+        if (active == null || p.id != active.id) {
+          candidates.add(p);
+        }
+      }
+    }
+    return candidates;
+  }
+
   /// Checks live proxy reachability & handshake latency (ms).
   static Future<ProxyCheckResult> checkProxy(ProxyEntry proxy) async {
     final sw = Stopwatch()..start();
-    Socket? socket;
+    RawSocket? rawSocket;
+    StreamSubscription<RawSocketEvent>? sub;
     try {
-      socket = await Socket.connect(
+      rawSocket = await RawSocket.connect(
         proxy.host,
         proxy.port,
         timeout: const Duration(seconds: 5),
       );
       if (proxy.type == ProxyType.socks5) {
-        final reader = _SocketReader(socket);
+        final reader = _RawSocketReader(rawSocket);
+        sub = reader.subscription;
         final hasAuth = proxy.username.isNotEmpty || proxy.password.isNotEmpty;
-        socket.add(hasAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]);
-        await socket.flush();
+        await _rawWriteAll(
+          rawSocket,
+          hasAuth ? const [0x05, 0x02, 0x00, 0x02] : const [0x05, 0x01, 0x00],
+        );
         final resp = await reader.readExact(2).timeout(const Duration(seconds: 4));
         if (resp[0] != 0x05 || resp[1] == 0xFF) {
           return const ProxyCheckResult(online: false, detail: 'SOCKS5 rejected');
@@ -117,35 +232,70 @@ class ProxyService {
       return const ProxyCheckResult(online: false, detail: 'unavailable');
     } finally {
       try {
-        await socket?.close();
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        rawSocket?.close();
       } catch (_) {}
     }
   }
 
   /// Creates an [HttpClient] configured with the active HTTP/system proxy (if applicable).
-  static HttpClient createHttpClient(ProxySettings settings) {
+  static Future<HttpClient> createHttpClient(ProxySettings settings) async {
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 12);
+    client.connectionTimeout = const Duration(seconds: 15);
+    ProxyEntry? p;
     if (settings.mode == ProxyMode.custom) {
-      final p = settings.activeProxy;
-      if (p != null && (p.type == ProxyType.http || p.type == ProxyType.web)) {
-        client.findProxy = (_) => 'PROXY ${p.host}:${p.port}';
-        if (p.username.isNotEmpty) {
-          client.addProxyCredentials(
-            p.host,
-            p.port,
-            '',
-            HttpClientBasicCredentials(p.username, p.password),
-          );
-        }
+      p = settings.activeProxy;
+    } else if (settings.mode == ProxyMode.system) {
+      p = await _detectSystemProxy();
+    }
+    if (p != null && (p.type == ProxyType.http || p.type == ProxyType.web)) {
+      final host = p.host;
+      final port = p.port;
+      client.findProxy = (_) => 'PROXY $host:$port';
+      if (p.username.isNotEmpty) {
+        client.addProxyCredentials(
+          host,
+          port,
+          '',
+          HttpClientBasicCredentials(p.username, p.password),
+        );
       }
     }
     return client;
   }
 
+  static Future<ProxyHttpResponse> _directHttpGet(
+    Uri uri, {
+    Map<String, String>? headers,
+    required Duration timeout,
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final req = await client.getUrl(uri).timeout(timeout);
+      headers?.forEach((k, v) => req.headers.set(k, v));
+      final res = await req.close().timeout(timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
+      return ProxyHttpResponse(
+        statusCode: res.statusCode,
+        body: body,
+        routeLabel: 'Direct',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   static Future<ProxyEntry?> _detectSystemProxy() async {
-    // 1. Check standard environment variables first
-    for (final key in const ['ALL_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY', 'all_proxy', 'https_proxy', 'http_proxy']) {
+    for (final key in const [
+      'ALL_PROXY',
+      'HTTPS_PROXY',
+      'HTTP_PROXY',
+      'all_proxy',
+      'https_proxy',
+      'http_proxy',
+    ]) {
       final val = Platform.environment[key];
       if (val != null && val.trim().isNotEmpty) {
         final parsed = ProxyEntry.tryParseLink(val.trim());
@@ -153,7 +303,6 @@ class ProxyService {
       }
     }
 
-    // 2. On Windows, read HKCU Internet Settings ProxyServer
     if (Platform.isWindows) {
       try {
         final enableRes = await Process.run('reg', [
@@ -170,24 +319,31 @@ class ProxyService {
           '/v',
           'ProxyServer',
         ]);
-        final match = RegExp(r'ProxyServer\s+REG_SZ\s+(.+)').firstMatch(srvRes.stdout.toString());
+        final match = RegExp(r'ProxyServer\s+REG_SZ\s+(.+)')
+            .firstMatch(srvRes.stdout.toString());
         if (match == null) return null;
-        var raw = match.group(1)!.trim();
+        final raw = match.group(1)!.trim();
         if (raw.contains('=')) {
-          // Format like "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891"
+          // Prefer socks, then https, then http
+          final map = <String, String>{};
           for (final seg in raw.split(';')) {
             final kv = seg.split('=');
             if (kv.length == 2) {
-              final k = kv[0].trim().toLowerCase();
-              if (k == 'socks' || k == 'https' || k == 'http') {
-                final prefix = k == 'socks' ? 'socks5://' : 'http://';
-                final parsed = ProxyEntry.tryParseLink('$prefix${kv[1].trim()}');
-                if (parsed != null) return parsed;
-              }
+              map[kv[0].trim().toLowerCase()] = kv[1].trim();
+            }
+          }
+          for (final k in const ['socks', 'https', 'http']) {
+            final addr = map[k];
+            if (addr != null && addr.isNotEmpty) {
+              final prefix = k == 'socks' ? 'socks5://' : 'http://';
+              final parsed = ProxyEntry.tryParseLink('$prefix$addr');
+              if (parsed != null) return parsed;
             }
           }
         } else {
-          final parsed = ProxyEntry.tryParseLink(raw.contains('://') ? raw : 'http://$raw');
+          final parsed = ProxyEntry.tryParseLink(
+            raw.contains('://') ? raw : 'http://$raw',
+          );
           if (parsed != null) return parsed;
         }
       } catch (_) {}
@@ -195,18 +351,22 @@ class ProxyService {
     return null;
   }
 
-  static Future<WebSocket> _connectViaProxy(Uri targetUri, ProxyEntry proxy) async {
-    final targetHost = targetUri.host;
-    final isSecure = targetUri.scheme == 'wss' || targetUri.scheme == 'https';
-    final targetPort = targetUri.hasPort ? targetUri.port : (isSecure ? 443 : 80);
-
-    final rawSocket = await Socket.connect(
+  /// Opens a raw TCP tunnel through [proxy] to [targetHost]:[targetPort] and
+  /// optionally upgrades it to TLS via [RawSecureSocket.secure] with proper
+  /// subscription handoff (never closing the socket!).
+  static Future<({RawSocket socket, _RawSocketReader reader})> _openTunneledRawSocket({
+    required ProxyEntry proxy,
+    required String targetHost,
+    required int targetPort,
+    required bool isSecure,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final rawSocket = await RawSocket.connect(
       proxy.host,
       proxy.port,
-      timeout: const Duration(seconds: 10),
+      timeout: timeout,
     );
-
-    final reader = _SocketReader(rawSocket);
+    final reader = _RawSocketReader(rawSocket);
     try {
       if (proxy.type == ProxyType.socks5) {
         await _socks5Tunnel(rawSocket, reader, proxy, targetHost, targetPort);
@@ -214,21 +374,52 @@ class ProxyService {
         await _httpConnectTunnel(rawSocket, reader, proxy, targetHost, targetPort);
       }
 
-      // Detach our helper subscription before upgrading to TLS / WebSocket
-      await reader.detach();
-
-      Socket transport = rawSocket;
-      if (isSecure) {
-        transport = await SecureSocket.secure(
-          rawSocket,
-          host: targetHost,
-        ).timeout(const Duration(seconds: 10));
+      if (!isSecure) {
+        return (socket: rawSocket, reader: reader);
       }
 
-      // Perform RFC 6455 WebSocket HTTP/1.1 Upgrade over the tunneled socket
+      // Hand off the active subscription directly to RawSecureSocket.secure
+      // so the underlying TCP connection stays open during TLS handshake!
+      final secureRaw = await RawSecureSocket.secure(
+        rawSocket,
+        subscription: reader.subscription,
+        host: targetHost,
+      ).timeout(timeout);
+      final secureReader = _RawSocketReader(secureRaw);
+      return (socket: secureRaw, reader: secureReader);
+    } catch (e) {
+      try {
+        await reader.subscription.cancel();
+      } catch (_) {}
+      try {
+        rawSocket.close();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  static Future<WebSocket> _connectWebSocketViaProxy(
+    Uri targetUri,
+    ProxyEntry proxy,
+  ) async {
+    final targetHost = targetUri.host;
+    final isSecure = targetUri.scheme == 'wss' || targetUri.scheme == 'https';
+    final targetPort = targetUri.hasPort ? targetUri.port : (isSecure ? 443 : 80);
+
+    final tunnel = await _openTunneledRawSocket(
+      proxy: proxy,
+      targetHost: targetHost,
+      targetPort: targetPort,
+      isSecure: isSecure,
+    );
+    final transport = tunnel.socket;
+    final wsReader = tunnel.reader;
+
+    try {
       final keyBytes = List<int>.generate(16, (_) => _rng.nextInt(256));
       final wsKey = base64Encode(keyBytes);
-      final reqPath = targetUri.hasQuery ? '${targetUri.path}?${targetUri.query}' : targetUri.path;
+      final reqPath =
+          targetUri.hasQuery ? '${targetUri.path}?${targetUri.query}' : targetUri.path;
       final hostHeader = (targetPort == 80 || targetPort == 443)
           ? targetHost
           : '$targetHost:$targetPort';
@@ -242,51 +433,164 @@ class ProxyService {
           'User-Agent: BBBL-Desktop\r\n'
           '\r\n';
 
-      transport.add(utf8.encode(upgradeReq));
-      await transport.flush();
+      await _rawWriteAll(transport, utf8.encode(upgradeReq));
 
-      final wsReader = _SocketReader(transport);
-      final headerBytes = await wsReader.readUntil(const [13, 10, 13, 10]).timeout(
-            const Duration(seconds: 10),
-          );
+      final headerBytes = await wsReader
+          .readUntil(const [13, 10, 13, 10])
+          .timeout(const Duration(seconds: 10));
       final headerText = latin1.decode(headerBytes);
-      if (!headerText.startsWith('HTTP/1.1 101') && !headerText.startsWith('HTTP/1.0 101')) {
+      if (!headerText.startsWith('HTTP/1.1 101') &&
+          !headerText.startsWith('HTTP/1.0 101')) {
         final firstLine = headerText.split('\r\n').first;
         throw SocketException('WebSocket upgrade rejected via proxy: $firstLine');
       }
 
-      final leftover = await wsReader.detachAndReturnBuffer();
-      if (leftover.isEmpty) {
-        return WebSocket.fromUpgradedSocket(transport, serverSide: false);
-      }
-      // If server pipelined initial WS frames right after 101 headers, wrap stream with leftover
-      return WebSocket.fromUpgradedSocket(
-        _PrefixedSocket(transport, leftover),
-        serverSide: false,
-      );
+      // Transition reader into continuous Socket stream bridge WITHOUT cancelling!
+      final bridge = _RawSocketBridge(transport, wsReader);
+      return WebSocket.fromUpgradedSocket(bridge, serverSide: false);
     } catch (e) {
       try {
-        await reader.detach();
+        await wsReader.subscription.cancel();
       } catch (_) {}
       try {
-        rawSocket.destroy();
+        transport.close();
       } catch (_) {}
       rethrow;
     }
   }
 
+  static Future<ProxyHttpResponse> _httpGetViaProxy(
+    Uri targetUri,
+    ProxyEntry proxy, {
+    Map<String, String>? headers,
+    required Duration timeout,
+  }) async {
+    final targetHost = targetUri.host;
+    final isSecure = targetUri.scheme == 'https' || targetUri.scheme == 'wss';
+    final targetPort = targetUri.hasPort ? targetUri.port : (isSecure ? 443 : 80);
+
+    final tunnel = await _openTunneledRawSocket(
+      proxy: proxy,
+      targetHost: targetHost,
+      targetPort: targetPort,
+      isSecure: isSecure,
+      timeout: timeout,
+    );
+    final transport = tunnel.socket;
+    final reader = tunnel.reader;
+
+    try {
+      final reqPath =
+          targetUri.hasQuery ? '${targetUri.path}?${targetUri.query}' : targetUri.path;
+      final hostHeader = (targetPort == 80 || targetPort == 443)
+          ? targetHost
+          : '$targetHost:$targetPort';
+
+      final reqBuf = StringBuffer(
+        'GET ${reqPath.isEmpty ? "/" : reqPath} HTTP/1.1\r\n'
+        'Host: $hostHeader\r\n'
+        'User-Agent: BBBL-Desktop\r\n'
+        'Accept: */*\r\n'
+        'Connection: close\r\n',
+      );
+      headers?.forEach((k, v) => reqBuf.write('$k: $v\r\n'));
+      reqBuf.write('\r\n');
+
+      await _rawWriteAll(transport, utf8.encode(reqBuf.toString()));
+
+      final headerBytes =
+          await reader.readUntil(const [13, 10, 13, 10]).timeout(timeout);
+      final headerText = latin1.decode(headerBytes);
+      final headerLines = headerText.split('\r\n');
+      final statusLine = headerLines.isNotEmpty ? headerLines.first : '';
+      final statusMatch = RegExp(r'HTTP/\d\.\d\s+(\d{3})').firstMatch(statusLine);
+      final statusCode =
+          statusMatch != null ? int.tryParse(statusMatch.group(1)!) ?? 0 : 0;
+
+      int? contentLength;
+      bool isChunked = false;
+      for (final line in headerLines.skip(1)) {
+        final idx = line.indexOf(':');
+        if (idx <= 0) continue;
+        final k = line.substring(0, idx).trim().toLowerCase();
+        final v = line.substring(idx + 1).trim().toLowerCase();
+        if (k == 'content-length') {
+          contentLength = int.tryParse(v);
+        } else if (k == 'transfer-encoding' && v.contains('chunked')) {
+          isChunked = true;
+        }
+      }
+
+      List<int> bodyBytes;
+      if (isChunked) {
+        bodyBytes = await _readChunkedBody(reader).timeout(timeout);
+      } else if (contentLength != null && contentLength >= 0) {
+        bodyBytes = contentLength == 0
+            ? const <int>[]
+            : await reader.readExact(contentLength).timeout(timeout);
+      } else {
+        bodyBytes = await reader.readToEnd().timeout(timeout);
+      }
+
+      return ProxyHttpResponse(
+        statusCode: statusCode,
+        body: utf8.decode(bodyBytes, allowMalformed: true),
+        routeLabel: '${proxy.typeLabel} ${proxy.address}',
+      );
+    } finally {
+      try {
+        await reader.subscription.cancel();
+      } catch (_) {}
+      try {
+        transport.close();
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<int>> _readChunkedBody(_RawSocketReader reader) async {
+    final out = <int>[];
+    while (true) {
+      final lineBytes = await reader.readUntil(const [13, 10]);
+      final line = latin1
+          .decode(lineBytes.sublist(0, lineBytes.length - 2))
+          .split(';')
+          .first
+          .trim();
+      final chunkLen = int.tryParse(line, radix: 16) ?? 0;
+      if (chunkLen <= 0) break;
+      out.addAll(await reader.readExact(chunkLen));
+      await reader.readExact(2); // trailing CRLF
+    }
+    return out;
+  }
+
+  static Future<void> _rawWriteAll(RawSocket socket, List<int> data) async {
+    var offset = 0;
+    while (offset < data.length) {
+      final written = socket.write(data, offset, data.length - offset);
+      if (written > 0) {
+        offset += written;
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+  }
+
   static Future<void> _socks5Tunnel(
-    Socket socket,
-    _SocketReader reader,
+    RawSocket socket,
+    _RawSocketReader reader,
     ProxyEntry proxy,
     String targetHost,
     int targetPort,
   ) async {
     final hasAuth = proxy.username.isNotEmpty || proxy.password.isNotEmpty;
-    socket.add(hasAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]);
-    await socket.flush();
+    await _rawWriteAll(
+      socket,
+      hasAuth ? const [0x05, 0x02, 0x00, 0x02] : const [0x05, 0x01, 0x00],
+    );
 
-    final greeting = await reader.readExact(2).timeout(const Duration(seconds: 8));
+    final greeting =
+        await reader.readExact(2).timeout(const Duration(seconds: 8));
     if (greeting[0] != 0x05) {
       throw const SocketException('Invalid SOCKS5 proxy greeting');
     }
@@ -297,22 +601,22 @@ class ProxyService {
     if (greeting[1] == 0x02) {
       final userBytes = utf8.encode(proxy.username);
       final passBytes = utf8.encode(proxy.password);
-      socket.add([
+      await _rawWriteAll(socket, [
         0x01,
         userBytes.length,
         ...userBytes,
         passBytes.length,
         ...passBytes,
       ]);
-      await socket.flush();
-      final authResp = await reader.readExact(2).timeout(const Duration(seconds: 8));
+      final authResp =
+          await reader.readExact(2).timeout(const Duration(seconds: 8));
       if (authResp[1] != 0x00) {
-        throw const SocketException('SOCKS5 username/password authentication failed');
+        throw const SocketException('SOCKS5 username/password auth failed');
       }
     }
 
     final hostBytes = utf8.encode(targetHost);
-    socket.add([
+    await _rawWriteAll(socket, [
       0x05, // VER
       0x01, // CMD: CONNECT
       0x00, // RSV
@@ -322,9 +626,9 @@ class ProxyService {
       (targetPort >> 8) & 0xFF,
       targetPort & 0xFF,
     ]);
-    await socket.flush();
 
-    final respHead = await reader.readExact(4).timeout(const Duration(seconds: 10));
+    final respHead =
+        await reader.readExact(4).timeout(const Duration(seconds: 10));
     if (respHead[0] != 0x05 || respHead[1] != 0x00) {
       throw SocketException('SOCKS5 CONNECT failed (code ${respHead[1]})');
     }
@@ -340,8 +644,8 @@ class ProxyService {
   }
 
   static Future<void> _httpConnectTunnel(
-    Socket socket,
-    _SocketReader reader,
+    RawSocket socket,
+    _RawSocketReader reader,
     ProxyEntry proxy,
     String targetHost,
     int targetPort,
@@ -352,16 +656,16 @@ class ProxyService {
       'Proxy-Connection: Keep-Alive\r\n',
     );
     if (proxy.username.isNotEmpty || proxy.password.isNotEmpty) {
-      final creds = base64Encode(utf8.encode('${proxy.username}:${proxy.password}'));
+      final creds =
+          base64Encode(utf8.encode('${proxy.username}:${proxy.password}'));
       buf.write('Proxy-Authorization: Basic $creds\r\n');
     }
     buf.write('\r\n');
-    socket.add(utf8.encode(buf.toString()));
-    await socket.flush();
+    await _rawWriteAll(socket, utf8.encode(buf.toString()));
 
-    final respBytes = await reader.readUntil(const [13, 10, 13, 10]).timeout(
-          const Duration(seconds: 10),
-        );
+    final respBytes = await reader
+        .readUntil(const [13, 10, 13, 10])
+        .timeout(const Duration(seconds: 10));
     final respText = latin1.decode(respBytes);
     final firstLine = respText.split('\r\n').first;
     if (!firstLine.contains(' 200')) {
@@ -370,32 +674,63 @@ class ProxyService {
   }
 }
 
-/// Buffered incremental reader over a single-subscription [Socket].
-class _SocketReader {
-  _SocketReader(Socket socket) {
-    _sub = socket.listen(
-      (chunk) {
-        _buffer.addAll(chunk);
-        _notify();
-      },
-      onError: (Object err) {
-        _error = err;
-        _notify();
-      },
-      onDone: () {
-        _done = true;
-        _notify();
-      },
+/// Incremental reader over a [RawSocket] whose [subscription] can be handed off
+/// to [RawSecureSocket.secure] or switched to continuous passthrough mode.
+class _RawSocketReader {
+  _RawSocketReader(this._socket) {
+    subscription = _socket.listen(
+      _onEvent,
+      onError: _onError,
+      onDone: _onDone,
       cancelOnError: false,
     );
   }
 
-  late final StreamSubscription<Uint8List> _sub;
+  final RawSocket _socket;
+  late final StreamSubscription<RawSocketEvent> subscription;
   final List<int> _buffer = <int>[];
   Completer<void>? _waiter;
   Object? _error;
   bool _done = false;
-  bool _detached = false;
+
+  void Function(Uint8List chunk)? _passthroughData;
+  void Function(Object error, StackTrace stackTrace)? _passthroughError;
+  void Function()? _passthroughDone;
+  void Function()? _onWriteReady;
+
+  void _onEvent(RawSocketEvent event) {
+    if (event == RawSocketEvent.read) {
+      while (true) {
+        final chunk = _socket.read();
+        if (chunk == null || chunk.isEmpty) break;
+        if (_passthroughData != null) {
+          _passthroughData!(chunk);
+        } else {
+          _buffer.addAll(chunk);
+          _notify();
+        }
+      }
+    } else if (event == RawSocketEvent.write) {
+      _onWriteReady?.call();
+    } else if (event == RawSocketEvent.readClosed ||
+        event == RawSocketEvent.closed) {
+      _done = true;
+      _notify();
+      _passthroughDone?.call();
+    }
+  }
+
+  void _onError(Object err, StackTrace st) {
+    _error = err;
+    _notify();
+    _passthroughError?.call(err, st);
+  }
+
+  void _onDone() {
+    _done = true;
+    _notify();
+    _passthroughDone?.call();
+  }
 
   void _notify() {
     if (_waiter != null && !_waiter!.isCompleted) {
@@ -405,7 +740,9 @@ class _SocketReader {
 
   Future<void> _waitMore() async {
     if (_error != null) throw _error!;
-    if (_done) throw const SocketException('Proxy closed connection unexpectedly');
+    if (_done) {
+      throw const SocketException('Proxy closed connection unexpectedly');
+    }
     _waiter = Completer<void>();
     await _waiter!.future;
     if (_error != null) throw _error!;
@@ -433,6 +770,32 @@ class _SocketReader {
     }
   }
 
+  Future<List<int>> readToEnd() async {
+    while (!_done && _error == null) {
+      _waiter = Completer<void>();
+      await _waiter!.future;
+    }
+    if (_error != null && _buffer.isEmpty) throw _error!;
+    final out = List<int>.from(_buffer);
+    _buffer.clear();
+    return out;
+  }
+
+  Uint8List attachPassthrough({
+    required void Function(Uint8List chunk) onData,
+    required void Function(Object error, StackTrace stackTrace) onError,
+    required void Function() onDone,
+    required void Function() onWriteReady,
+  }) {
+    _passthroughData = onData;
+    _passthroughError = onError;
+    _passthroughDone = onDone;
+    _onWriteReady = onWriteReady;
+    final leftover = Uint8List.fromList(_buffer);
+    _buffer.clear();
+    return leftover;
+  }
+
   int _indexOf(List<int> haystack, List<int> needle) {
     if (haystack.length < needle.length) return -1;
     for (var i = 0; i <= haystack.length - needle.length; i++) {
@@ -447,27 +810,63 @@ class _SocketReader {
     }
     return -1;
   }
-
-  Future<void> detach() async {
-    if (_detached) return;
-    _detached = true;
-    await _sub.cancel();
-  }
-
-  Future<Uint8List> detachAndReturnBuffer() async {
-    await detach();
-    final out = Uint8List.fromList(_buffer);
-    _buffer.clear();
-    return out;
-  }
 }
 
-/// Wraps a [Socket] prepending any already-buffered bytes after HTTP 101 headers.
-class _PrefixedSocket extends Stream<Uint8List> implements Socket {
-  _PrefixedSocket(this._inner, this._prefix);
+/// Adapts an already-upgraded [RawSocket]/[RawSecureSocket] + [_RawSocketReader]
+/// into a standard [Socket] for [WebSocket.fromUpgradedSocket], without ever
+/// cancelling the underlying socket subscription prematurely.
+class _RawSocketBridge extends Stream<Uint8List> implements Socket {
+  _RawSocketBridge(this._raw, this._reader) {
+    _doneCompleter = Completer<void>();
+    _streamCtrl = StreamController<Uint8List>(
+      onCancel: () {
+        close();
+      },
+    );
 
-  final Socket _inner;
-  final Uint8List _prefix;
+    final leftover = _reader.attachPassthrough(
+      onData: (chunk) {
+        if (!_streamCtrl.isClosed) _streamCtrl.add(chunk);
+      },
+      onError: (err, st) {
+        if (!_streamCtrl.isClosed) _streamCtrl.addError(err, st);
+      },
+      onDone: () {
+        if (!_streamCtrl.isClosed) _streamCtrl.close();
+        if (!_doneCompleter.isCompleted) _doneCompleter.complete();
+      },
+      onWriteReady: _drainWriteQueue,
+    );
+
+    if (leftover.isNotEmpty) {
+      _streamCtrl.add(leftover);
+    }
+  }
+
+  final RawSocket _raw;
+  final _RawSocketReader _reader;
+  late final StreamController<Uint8List> _streamCtrl;
+  late final Completer<void> _doneCompleter;
+  final List<Uint8List> _writeQueue = <Uint8List>[];
+  Encoding _encoding = utf8;
+  bool _closed = false;
+
+  void _drainWriteQueue() {
+    while (_writeQueue.isNotEmpty && !_closed) {
+      final front = _writeQueue.first;
+      final written = _raw.write(front);
+      if (written == front.length) {
+        _writeQueue.removeAt(0);
+      } else if (written > 0) {
+        _writeQueue[0] = Uint8List.sublistView(front, written);
+        _raw.writeEventsEnabled = true;
+        return;
+      } else {
+        _raw.writeEventsEnabled = true;
+        return;
+      }
+    }
+  }
 
   @override
   StreamSubscription<Uint8List> listen(
@@ -476,16 +875,7 @@ class _PrefixedSocket extends Stream<Uint8List> implements Socket {
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    final controller = StreamController<Uint8List>();
-    controller.add(_prefix);
-    final sub = _inner.listen(
-      controller.add,
-      onError: controller.addError,
-      onDone: controller.close,
-      cancelOnError: cancelOnError,
-    );
-    controller.onCancel = sub.cancel;
-    return controller.stream.listen(
+    return _streamCtrl.stream.listen(
       onData,
       onError: onError,
       onDone: onDone,
@@ -494,43 +884,127 @@ class _PrefixedSocket extends Stream<Uint8List> implements Socket {
   }
 
   @override
-  void add(List<int> data) => _inner.add(data);
+  void add(List<int> data) {
+    if (_closed || data.isEmpty) return;
+    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    if (_writeQueue.isEmpty) {
+      final written = _raw.write(bytes);
+      if (written < bytes.length) {
+        _writeQueue.add(Uint8List.sublistView(bytes, written));
+        _raw.writeEventsEnabled = true;
+      }
+    } else {
+      _writeQueue.add(bytes);
+      _raw.writeEventsEnabled = true;
+    }
+  }
+
   @override
-  void addError(Object error, [StackTrace? stackTrace]) => _inner.addError(error, stackTrace);
+  void addError(Object error, [StackTrace? stackTrace]) {
+    if (!_streamCtrl.isClosed) _streamCtrl.addError(error, stackTrace);
+  }
+
   @override
-  Future<dynamic> addStream(Stream<List<int>> stream) => _inner.addStream(stream);
+  Future<dynamic> addStream(Stream<List<int>> stream) async {
+    await for (final chunk in stream) {
+      add(chunk);
+    }
+  }
+
   @override
-  InternetAddress get address => _inner.address;
+  InternetAddress get address => _raw.address;
+
   @override
-  Future<dynamic> close() => _inner.close();
+  Future<dynamic> close() async {
+    if (_closed) return;
+    _closed = true;
+    _writeQueue.clear();
+    try {
+      await _reader.subscription.cancel();
+    } catch (_) {}
+    try {
+      await _raw.close();
+    } catch (_) {}
+    if (!_streamCtrl.isClosed) {
+      await _streamCtrl.close();
+    }
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.complete();
+    }
+  }
+
   @override
-  void destroy() => _inner.destroy();
+  void destroy() {
+    _closed = true;
+    _writeQueue.clear();
+    try {
+      _reader.subscription.cancel();
+    } catch (_) {}
+    try {
+      _raw.close();
+    } catch (_) {}
+    if (!_streamCtrl.isClosed) {
+      _streamCtrl.close();
+    }
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.complete();
+    }
+  }
+
   @override
-  Future<dynamic> get done => _inner.done;
+  Future<dynamic> get done => _doneCompleter.future;
+
   @override
-  Encoding get encoding => _inner.encoding;
+  Encoding get encoding => _encoding;
+
   @override
-  set encoding(Encoding value) => _inner.encoding = value;
+  set encoding(Encoding value) => _encoding = value;
+
   @override
-  Future<dynamic> flush() => _inner.flush();
+  Future<dynamic> flush() async {
+    _drainWriteQueue();
+  }
+
   @override
-  Uint8List getRawOption(RawSocketOption option) => _inner.getRawOption(option);
+  Uint8List getRawOption(RawSocketOption option) => _raw.getRawOption(option);
+
   @override
-  int get port => _inner.port;
+  int get port => _raw.port;
+
   @override
-  InternetAddress get remoteAddress => _inner.remoteAddress;
+  InternetAddress get remoteAddress => _raw.remoteAddress;
+
   @override
-  int get remotePort => _inner.remotePort;
+  int get remotePort => _raw.remotePort;
+
   @override
-  bool setOption(SocketOption option, bool enabled) => _inner.setOption(option, enabled);
+  bool setOption(SocketOption option, bool enabled) =>
+      _raw.setOption(option, enabled);
+
   @override
-  void setRawOption(RawSocketOption option) => _inner.setRawOption(option);
+  void setRawOption(RawSocketOption option) => _raw.setRawOption(option);
+
   @override
-  void write(Object? object) => _inner.write(object);
+  void write(Object? object) {
+    final str = '$object';
+    if (str.isNotEmpty) add(_encoding.encode(str));
+  }
+
   @override
-  void writeAll(Iterable<dynamic> objects, [String separator = '']) => _inner.writeAll(objects, separator);
+  void writeAll(Iterable<dynamic> objects, [String separator = '']) {
+    final buf = StringBuffer();
+    var first = true;
+    for (final obj in objects) {
+      if (!first && separator.isNotEmpty) buf.write(separator);
+      buf.write(obj);
+      first = false;
+    }
+    write(buf.toString());
+  }
+
   @override
-  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+  void writeCharCode(int charCode) => write(String.fromCharCode(charCode));
+
   @override
-  void writeln([Object? object = '']) => _inner.writeln(object);
+  void writeln([Object? object = '']) => write('$object\n');
 }

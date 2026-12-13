@@ -127,6 +127,7 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                             'BBBL',
                             style: TextStyle(
                               fontFamily: BbblTheme.fontSans,
+                              fontFamilyFallback: BbblTheme.fontFallback,
                               fontSize: 14.5,
                               fontWeight: FontWeight.w700,
                               color: BbblColors.textPrimary,
@@ -148,6 +149,7 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                               connected ? 'Connected' : 'Offline',
                               style: TextStyle(
                                 fontFamily: BbblTheme.fontSans,
+                                fontFamilyFallback: BbblTheme.fontFallback,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
                                 color: connected ? BbblColors.online : BbblColors.warning,
@@ -163,6 +165,7 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontFamily: BbblTheme.fontSans,
+                          fontFamilyFallback: BbblTheme.fontFallback,
                           fontSize: 12,
                           color: BbblColors.textSecondary,
                         ),
@@ -209,6 +212,7 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
                         self.status.label,
                         style: TextStyle(
                           fontFamily: BbblTheme.fontSans,
+                          fontFamilyFallback: BbblTheme.fontFallback,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
                           color: BbblColors.forStatus(self.status),
@@ -302,6 +306,7 @@ class _BbblTrayPopoverState extends State<BbblTrayPopover>
             label,
             style: const TextStyle(
               fontFamily: BbblTheme.fontSans,
+              fontFamilyFallback: BbblTheme.fontFallback,
               fontSize: 12.5,
               fontWeight: FontWeight.w500,
               color: BbblColors.textPrimary,
@@ -370,6 +375,7 @@ class _TrayActionRowState extends State<_TrayActionRow> {
                 widget.label,
                 style: const TextStyle(
                   fontFamily: BbblTheme.fontSans,
+                  fontFamilyFallback: BbblTheme.fontFallback,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                   color: BbblColors.textPrimary,
@@ -446,6 +452,7 @@ class _TrayPillButtonState extends State<_TrayPillButton> {
               widget.label,
               style: TextStyle(
                 fontFamily: BbblTheme.fontSans,
+                fontFamilyFallback: BbblTheme.fontFallback,
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
                 color: widget.textColor,

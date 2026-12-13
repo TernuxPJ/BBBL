@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:http_parser/http_parser.dart' show MediaType;
-import 'package:web_socket_channel/web_socket_channel.dart';
+import '../core/constants/app_version.dart';
+import '../core/models/proxy_config.dart';
 import '../core/models/storage_stats.dart';
+import 'proxy_service.dart';
 import 'ws_service.dart';
 
 class CloudflareDeployResult {
@@ -48,13 +52,16 @@ class RelayConnectionTestResult {
 /// Pure-Dart Cloudflare Workers + SQLite Durable Objects deployer & connection tester.
 /// Uses the bundled `assets/relay/worker.js` and `assets/relay/room_do.js` directly —
 /// zero Python, Node, or Wrangler CLI required on the user's machine.
+/// Routes health checks, stats, WebSocket tests, and deploys through [ProxySettings].
 class CloudflareDeployer {
   static const String _apiBase = 'https://api.cloudflare.com/client/v4';
 
-  /// Deploys the BBBL SQLite Durable Objects relay using only a Cloudflare API Token.
+  /// Deploys or redeploys the BBBL SQLite Durable Objects relay using only a Cloudflare API Token.
   Future<CloudflareDeployResult> deployRelay({
     required String apiToken,
     required String workerName,
+    ProxySettings proxySettings = const ProxySettings(),
+    bool isRedeploy = false,
     void Function(String step)? onProgress,
   }) async {
     final token = apiToken.trim();
@@ -88,20 +95,28 @@ class CloudflareDeployer {
       'Authorization': 'Bearer $token',
     };
 
+    final ioHttp = await ProxyService.createHttpClient(proxySettings);
+    final client = IOClient(ioHttp);
+
     try {
-      log('1/5 Loading bundled Worker & SQLite Durable Object scripts...');
+      log(isRedeploy
+          ? '1/5 Loading latest bundled Worker (v${BbblVersion.version}) for redeploy...'
+          : '1/5 Loading bundled Worker & SQLite Durable Object scripts...');
       final workerSource = await rootBundle.loadString('assets/relay/worker.js');
       final roomDoSource = await rootBundle.loadString('assets/relay/room_do.js');
 
       log('2/5 Detecting Cloudflare Account ID...');
-      final accRes = await http
+      final accRes = await client
           .get(Uri.parse('$_apiBase/accounts?per_page=10'), headers: headers)
           .timeout(const Duration(seconds: 20));
       final accJson = _safeJson(accRes.body);
       if (accRes.statusCode != 200 || accJson['success'] != true) {
         return CloudflareDeployResult(
           success: false,
-          message: _extractCfError(accJson, 'Invalid API Token or missing Account Read permission.'),
+          message: _extractCfError(
+            accJson,
+            'Invalid API Token or missing Account Read permission.',
+          ),
           logs: logs,
         );
       }
@@ -118,14 +133,14 @@ class CloudflareDeployer {
       log('    Account ID detected: ${accountId.substring(0, 8)}...');
 
       log('3/5 Fetching workers.dev subdomain...');
-      final subRes = await http
+      final subRes = await client
           .get(
             Uri.parse('$_apiBase/accounts/$accountId/workers/subdomain'),
             headers: headers,
           )
           .timeout(const Duration(seconds: 15));
       final subJson = _safeJson(subRes.body);
-      var subdomain = (subJson['result'] is Map<String, dynamic>)
+      final subdomain = (subJson['result'] is Map<String, dynamic>)
           ? (subJson['result']['subdomain'] ?? '').toString()
           : '';
       if (subdomain.isEmpty) {
@@ -140,7 +155,7 @@ class CloudflareDeployer {
       log('    Subdomain: $subdomain.workers.dev');
 
       // Check whether the worker already exists (to decide whether to include v1 migration)
-      final existingRes = await http
+      final existingRes = await client
           .get(
             Uri.parse('$_apiBase/accounts/$accountId/workers/scripts/$safeName'),
             headers: headers,
@@ -148,7 +163,10 @@ class CloudflareDeployer {
           .timeout(const Duration(seconds: 15));
       final workerExists = existingRes.statusCode == 200;
 
-      log('4/5 Uploading ESM Worker + BbblRoom SQLite Durable Object...');
+      log(workerExists
+          ? '4/5 Redeploying updated Worker modules (SQLite history preserved)...'
+          : '4/5 Uploading ESM Worker + BbblRoom SQLite Durable Object...');
+
       final metadata = <String, dynamic>{
         'main_module': 'worker.js',
         'compatibility_date': '2025-02-01',
@@ -195,14 +213,13 @@ class CloudflareDeployer {
             contentType: MediaType('application', 'javascript+module'),
           ),
         );
-        final streamed = await req.send().timeout(const Duration(seconds: 30));
+        final streamed = await client.send(req).timeout(const Duration(seconds: 30));
         return http.Response.fromStream(streamed);
       }
 
       var uploadRes = await uploadWorker(metadata);
       var uploadJson = _safeJson(uploadRes.body);
 
-      // If migration tag already applied, retry without migrations block
       if ((uploadRes.statusCode < 200 || uploadRes.statusCode >= 300) &&
           metadata.containsKey('migrations')) {
         final errText = _extractCfError(uploadJson, '');
@@ -230,8 +247,8 @@ class CloudflareDeployer {
         );
       }
 
-      log('5/5 Enabling public workers.dev route...');
-      await http
+      log('5/5 Verifying public workers.dev route...');
+      await client
           .post(
             Uri.parse(
               '$_apiBase/accounts/$accountId/workers/scripts/$safeName/subdomain',
@@ -246,11 +263,15 @@ class CloudflareDeployer {
 
       final httpBase = 'https://$safeName.$subdomain.workers.dev';
       final wssUrl = 'wss://$safeName.$subdomain.workers.dev/ws';
-      log('Deployed successfully! Relay URL: $wssUrl');
+      log(isRedeploy
+          ? 'Redeployed successfully! Latest Worker live at $wssUrl'
+          : 'Deployed successfully! Relay URL: $wssUrl');
 
       return CloudflareDeployResult(
         success: true,
-        message: 'BBBL SQLite Relay deployed and live!',
+        message: isRedeploy
+            ? 'BBBL Worker redeployed & updated to v${BbblVersion.version}!'
+            : 'BBBL SQLite Relay deployed and live!',
         wssUrl: wssUrl,
         httpBaseUrl: httpBase,
         accountId: accountId,
@@ -263,16 +284,19 @@ class CloudflareDeployer {
         message: 'Deployment failed: $e',
         logs: logs,
       );
+    } finally {
+      client.close();
     }
   }
 
-  /// Tests an existing Relay URL by verifying:
+  /// Tests an existing Relay URL through the active [ProxySettings]:
   /// 1) HTTP GET /health
   /// 2) HTTP GET /stats?room=CODE (SQLite DB telemetry)
   /// 3) Live WebSocket handshake + heartbeat RTT in milliseconds.
   Future<RelayConnectionTestResult> testConnection({
     required String relayUrl,
     required String roomCode,
+    ProxySettings proxySettings = const ProxySettings(),
   }) async {
     final wsUri = WsService.buildWebSocketUri(relayUrl, roomCode);
     if (wsUri == null) {
@@ -295,54 +319,82 @@ class CloudflareDeployer {
     );
 
     bool httpOk = false;
+    String routeLabel = ProxyService.describeRoute(proxySettings);
     StorageStats? stats;
 
     try {
-      final healthRes = await http.get(healthUri).timeout(const Duration(seconds: 10));
+      final healthRes = await ProxyService.httpGet(
+        healthUri,
+        proxySettings,
+        timeout: const Duration(seconds: 12),
+      );
+      routeLabel = healthRes.routeLabel;
       final healthJson = _safeJson(healthRes.body);
       httpOk = healthRes.statusCode == 200 && healthJson['ok'] == true;
       if (!httpOk) {
         return RelayConnectionTestResult(
           success: false,
-          summary: 'Health check failed (HTTP ${healthRes.statusCode}).',
+          summary:
+              'Health check failed (HTTP ${healthRes.statusCode}) via $routeLabel.',
           httpOk: false,
         );
       }
 
-      final statsRes = await http.get(statsUri).timeout(const Duration(seconds: 10));
+      final statsRes = await ProxyService.httpGet(
+        statsUri,
+        proxySettings,
+        timeout: const Duration(seconds: 12),
+      );
       final statsJson = _safeJson(statsRes.body);
-      if (statsRes.statusCode == 200 && statsJson['storage_stats'] is Map<String, dynamic>) {
-        stats = StorageStats.fromJson(statsJson['storage_stats'] as Map<String, dynamic>);
+      if (statsRes.statusCode == 200 &&
+          statsJson['storage_stats'] is Map<String, dynamic>) {
+        stats = StorageStats.fromJson(
+          statsJson['storage_stats'] as Map<String, dynamic>,
+        );
       }
     } catch (e) {
       return RelayConnectionTestResult(
         success: false,
-        summary: 'HTTP health check unreachable: $e',
+        summary: 'HTTP health check unreachable ($routeLabel): $e',
       );
     }
 
-    // Live WebSocket handshake + heartbeat RTT
+    // Live WebSocket handshake + heartbeat RTT via ProxyService
     final sw = Stopwatch()..start();
-    WebSocketChannel? channel;
+    WebSocket? ws;
+    StreamSubscription<dynamic>? sub;
     try {
-      channel = WebSocketChannel.connect(wsUri);
-      await channel.ready.timeout(const Duration(seconds: 10));
+      ws = await ProxyService.connectWebSocket(wsUri, proxySettings);
 
       final ackCompleter = Completer<int>();
-      final sub = channel.stream.listen((raw) {
-        if (raw is String && raw.contains('heartbeat_ack') && !ackCompleter.isCompleted) {
-          ackCompleter.complete(sw.elapsedMilliseconds);
-        }
-      });
+      sub = ws.listen(
+        (raw) {
+          if (raw is String &&
+              raw.contains('heartbeat_ack') &&
+              !ackCompleter.isCompleted) {
+            ackCompleter.complete(sw.elapsedMilliseconds);
+          }
+        },
+        onError: (Object err) {
+          if (!ackCompleter.isCompleted) ackCompleter.completeError(err);
+        },
+        onDone: () {
+          if (!ackCompleter.isCompleted) {
+            ackCompleter.completeError(
+              const SocketException('WebSocket closed before heartbeat_ack'),
+            );
+          }
+        },
+      );
 
-      channel.sink.add(jsonEncode({'type': 'heartbeat'}));
+      ws.add(jsonEncode({'type': 'heartbeat'}));
       final rtt = await ackCompleter.future.timeout(const Duration(seconds: 8));
       await sub.cancel();
-      await channel.sink.close();
+      await ws.close();
 
       return RelayConnectionTestResult(
         success: true,
-        summary: 'Connected • HTTP OK • WebSocket RTT ${rtt}ms',
+        summary: 'Connected ($routeLabel) • HTTP OK • WebSocket RTT ${rtt}ms',
         httpOk: true,
         wsOk: true,
         rttMs: rtt,
@@ -350,11 +402,14 @@ class CloudflareDeployer {
       );
     } catch (e) {
       try {
-        await channel?.sink.close();
+        await sub?.cancel();
+      } catch (_) {}
+      try {
+        await ws?.close();
       } catch (_) {}
       return RelayConnectionTestResult(
         success: false,
-        summary: 'HTTP OK, but WebSocket handshake failed: $e',
+        summary: 'HTTP OK ($routeLabel), but WebSocket handshake failed: $e',
         httpOk: httpOk,
         wsOk: false,
         storageStats: stats,
@@ -366,6 +421,7 @@ class CloudflareDeployer {
   Future<StorageStats?> fetchRoomStats({
     required String relayUrl,
     required String roomCode,
+    ProxySettings proxySettings = const ProxySettings(),
   }) async {
     final wsUri = WsService.buildWebSocketUri(relayUrl, roomCode);
     if (wsUri == null) return null;
@@ -375,7 +431,11 @@ class CloudflareDeployer {
       queryParameters: {'room': roomCode.trim().toUpperCase()},
     );
     try {
-      final res = await http.get(statsUri).timeout(const Duration(seconds: 8));
+      final res = await ProxyService.httpGet(
+        statsUri,
+        proxySettings,
+        timeout: const Duration(seconds: 10),
+      );
       final json = _safeJson(res.body);
       if (res.statusCode == 200 && json['storage_stats'] is Map<String, dynamic>) {
         return StorageStats.fromJson(json['storage_stats'] as Map<String, dynamic>);

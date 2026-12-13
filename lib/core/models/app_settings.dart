@@ -10,12 +10,13 @@ class AppSettings {
     required this.relayUrl,
     this.avatarData,
     this.cloudflareWorkerName = BbblConstants.defaultWorkerName,
+    this.savedCloudflareToken = '',
     this.selectedMicDeviceId = -1,
     this.selectedMicName = 'System Default Microphone',
     this.autoGameDetect = true,
     this.autoIdleEnabled = true,
     this.autoIdleMinutes = 10,
-    this.notificationsEnabled = true,
+    this.notificationsEnabled = false,
     this.soundEffectsEnabled = true,
     this.proxySettings = const ProxySettings(),
   });
@@ -26,6 +27,7 @@ class AppSettings {
   final String relayUrl;
   final String? avatarData;
   final String cloudflareWorkerName;
+  final String savedCloudflareToken;
   final int selectedMicDeviceId;
   final String selectedMicName;
   final bool autoGameDetect;
@@ -45,6 +47,7 @@ class AppSettings {
     String? avatarData,
     bool clearAvatar = false,
     String? cloudflareWorkerName,
+    String? savedCloudflareToken,
     int? selectedMicDeviceId,
     String? selectedMicName,
     bool? autoGameDetect,
@@ -61,6 +64,7 @@ class AppSettings {
       relayUrl: relayUrl ?? this.relayUrl,
       avatarData: clearAvatar ? null : (avatarData ?? this.avatarData),
       cloudflareWorkerName: cloudflareWorkerName ?? this.cloudflareWorkerName,
+      savedCloudflareToken: savedCloudflareToken ?? this.savedCloudflareToken,
       selectedMicDeviceId: selectedMicDeviceId ?? this.selectedMicDeviceId,
       selectedMicName: selectedMicName ?? this.selectedMicName,
       autoGameDetect: autoGameDetect ?? this.autoGameDetect,

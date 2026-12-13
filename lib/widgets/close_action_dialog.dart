@@ -67,6 +67,7 @@ class _CloseActionDialogBody extends StatelessWidget {
                   'Close BBBL',
                   style: TextStyle(
                     fontFamily: BbblTheme.fontSans,
+                    fontFamilyFallback: BbblTheme.fontFallback,
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     color: BbblColors.textPrimary,
@@ -154,6 +155,7 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
                       widget.title,
                       style: const TextStyle(
                         fontFamily: BbblTheme.fontSans,
+                        fontFamilyFallback: BbblTheme.fontFallback,
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
                         color: BbblColors.textPrimary,
@@ -164,6 +166,7 @@ class _CloseOptionCardState extends State<_CloseOptionCard> {
                       widget.subtitle,
                       style: const TextStyle(
                         fontFamily: BbblTheme.fontSans,
+                        fontFamilyFallback: BbblTheme.fontFallback,
                         fontSize: 12.5,
                         color: BbblColors.textSecondary,
                       ),

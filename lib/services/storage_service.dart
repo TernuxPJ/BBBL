@@ -17,7 +17,8 @@ class StorageService {
   static const String _kAutoGame = 'bbbl_auto_game_detect';
   static const String _kAutoIdle = 'bbbl_auto_idle_enabled';
   static const String _kAutoIdleMins = 'bbbl_auto_idle_minutes';
-  static const String _kNotifications = 'bbbl_notifications_enabled';
+  static const String _kNotifications = 'bbbl_notifications_enabled_v2';
+  static const String _kSavedCfToken = 'bbbl_cf_api_token_v1';
   static const String _kSoundEffects = 'bbbl_sound_effects_enabled';
   static const String _kProxySettings = 'bbbl_proxy_settings_v1';
   static const String _kHiddenMessageIds = 'bbbl_hidden_message_ids_v1';
@@ -38,13 +39,14 @@ class StorageService {
       avatarData: prefs.getString(_kAvatarData),
       cloudflareWorkerName:
           prefs.getString(_kWorkerName) ?? BbblConstants.defaultWorkerName,
+      savedCloudflareToken: prefs.getString(_kSavedCfToken) ?? '',
       selectedMicDeviceId: prefs.getInt(_kMicDeviceId) ?? -1,
       selectedMicName:
           prefs.getString(_kMicName) ?? 'System Default Microphone',
       autoGameDetect: prefs.getBool(_kAutoGame) ?? true,
       autoIdleEnabled: prefs.getBool(_kAutoIdle) ?? true,
       autoIdleMinutes: prefs.getInt(_kAutoIdleMins) ?? 10,
-      notificationsEnabled: prefs.getBool(_kNotifications) ?? true,
+      notificationsEnabled: prefs.getBool(_kNotifications) ?? false,
       soundEffectsEnabled: prefs.getBool(_kSoundEffects) ?? true,
       proxySettings: ProxySettings.fromJsonString(prefs.getString(_kProxySettings)),
     );
@@ -62,6 +64,11 @@ class StorageService {
       await prefs.remove(_kAvatarData);
     }
     await prefs.setString(_kWorkerName, settings.cloudflareWorkerName.trim());
+    if (settings.savedCloudflareToken.trim().isNotEmpty) {
+      await prefs.setString(_kSavedCfToken, settings.savedCloudflareToken.trim());
+    } else {
+      await prefs.remove(_kSavedCfToken);
+    }
     await prefs.setInt(_kMicDeviceId, settings.selectedMicDeviceId);
     await prefs.setString(_kMicName, settings.selectedMicName);
     await prefs.setBool(_kAutoGame, settings.autoGameDetect);

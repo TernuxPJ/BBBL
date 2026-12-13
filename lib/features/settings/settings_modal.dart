@@ -8,6 +8,7 @@ import '../../core/theme/bbbl_theme.dart';
 import '../../core/utils/image_compressor.dart';
 import '../../services/audio_stt_service.dart';
 import '../../services/cloudflare_deployer.dart';
+import '../../services/proxy_service.dart';
 import '../../widgets/bbbl_avatar.dart';
 import '../../widgets/bbbl_button.dart';
 import '../../widgets/bbbl_icon.dart';
@@ -44,6 +45,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
   late bool _soundEffectsEnabled;
 
   bool _deploying = false;
+  bool _rememberCfToken = false;
   final List<String> _deployLogs = <String>[];
   String? _deployStatusMsg;
   bool _deploySuccess = false;
@@ -60,6 +62,10 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     _roomCtrl = TextEditingController(text: s.roomCode);
     _relayUrlCtrl = TextEditingController(text: s.relayUrl);
     _workerNameCtrl = TextEditingController(text: s.cloudflareWorkerName);
+    if (s.savedCloudflareToken.isNotEmpty) {
+      _cfTokenCtrl.text = s.savedCloudflareToken;
+      _rememberCfToken = true;
+    }
     _avatarData = s.avatarData;
     _selectedMicId = s.selectedMicDeviceId;
     _selectedMicName = s.selectedMicName;
@@ -113,13 +119,14 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       autoGameDetect: _autoGameDetect,
       autoIdleEnabled: _autoIdleEnabled,
       notificationsEnabled: _notificationsEnabled,
+      savedCloudflareToken: _rememberCfToken ? _cfTokenCtrl.text.trim() : '',
       soundEffectsEnabled: _soundEffectsEnabled,
     );
     await widget.controller.updateSettings(next, reconnect: true);
     if (mounted) Navigator.of(context).pop();
   }
 
-  Future<void> _runCloudflareDeploy() async {
+  Future<void> _runCloudflareDeploy({bool isRedeploy = false}) async {
     setState(() {
       _deploying = true;
       _deployLogs.clear();
@@ -127,11 +134,14 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       _deploySuccess = false;
     });
 
+    final tokenToUse = _cfTokenCtrl.text.trim();
     final result = await widget.controller.deployer.deployRelay(
-      apiToken: _cfTokenCtrl.text.trim(),
+      apiToken: tokenToUse,
       workerName: _workerNameCtrl.text.trim().isEmpty
           ? 'bbbl-relay'
           : _workerNameCtrl.text.trim(),
+      proxySettings: widget.controller.settings.proxySettings,
+      isRedeploy: isRedeploy,
       onProgress: (step) {
         if (mounted) {
           setState(() => _deployLogs.add(step));
@@ -154,11 +164,16 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       await widget.controller.updateSettings(
         cur.copyWith(
           relayUrl: result.wssUrl!,
-          cloudflareWorkerName: _workerNameCtrl.text.trim(),
+          cloudflareWorkerName: _workerNameCtrl.text.trim().isEmpty
+              ? 'bbbl-relay'
+              : _workerNameCtrl.text.trim(),
+          savedCloudflareToken: _rememberCfToken ? tokenToUse : '',
         ),
         reconnect: true,
       );
-      _cfTokenCtrl.clear();
+      if (!_rememberCfToken) {
+        _cfTokenCtrl.clear();
+      }
     }
   }
 
@@ -170,6 +185,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
     final res = await widget.controller.deployer.testConnection(
       relayUrl: _relayUrlCtrl.text.trim(),
       roomCode: _roomCtrl.text.trim().isEmpty ? 'BBBL-01' : _roomCtrl.text.trim(),
+      proxySettings: widget.controller.settings.proxySettings,
     );
     if (!mounted) return;
     setState(() {
@@ -369,7 +385,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
         ),
         _switchRow(
           title: 'Desktop Notifications',
-          subtitle: 'Show Windows toast alerts for messages, nudges, and due plans',
+          subtitle: 'Show floating Windows desktop popups for messages, nudges, and plans (off by default)',
           value: _notificationsEnabled,
           onChanged: (v) => setState(() => _notificationsEnabled = v),
         ),
@@ -439,19 +455,29 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
           ),
         ],
         const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            onPressed: () {
-              showBbblAnimatedDialog<void>(
-                context: context,
-                barrierLabel: 'Proxy settings',
-                builder: (_) => ProxySettingsDialog(controller: widget.controller),
-              );
-            },
-            icon: const BbblIcon('shield', size: 15, color: BbblColors.textPrimary),
-            label: const Text('Proxy Settings (SOCKS5 / HTTP / MTProto)'),
-          ),
+        Row(
+          children: [
+            OutlinedButton.icon(
+              onPressed: () async {
+                await showBbblAnimatedDialog<void>(
+                  context: context,
+                  barrierLabel: 'Proxy settings',
+                  builder: (_) => ProxySettingsDialog(controller: widget.controller),
+                );
+                if (mounted) setState(() {});
+              },
+              icon: const BbblIcon('shield', size: 15, color: BbblColors.textPrimary),
+              label: const Text('Proxy Settings (SOCKS5 / HTTP / MTProto)'),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Route: ${ProxyService.describeRoute(widget.controller.settings.proxySettings)}',
+                overflow: TextOverflow.ellipsis,
+                style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 20),
         Container(
@@ -505,17 +531,54 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              ElevatedButton.icon(
-                onPressed: _deploying ? null : _runCloudflareDeploy,
-                icon: _deploying
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: BbblColors.bg),
-                      )
-                    : const BbblIcon('cloud', size: 15, color: BbblColors.bg),
-                label: Text(_deploying ? 'Deploying SQLite Worker...' : 'Deploy Relay Now'),
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: () => setState(() => _rememberCfToken = !_rememberCfToken),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: Checkbox(
+                          value: _rememberCfToken,
+                          onChanged: (v) => setState(() => _rememberCfToken = v ?? false),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Remember API Token locally for 1-click Redeploy',
+                        style: TextStyle(fontSize: 11.5, color: BbblColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: _deploying ? null : () => _runCloudflareDeploy(isRedeploy: false),
+                    icon: _deploying
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: BbblColors.bg),
+                          )
+                        : const BbblIcon('cloud', size: 15, color: BbblColors.bg),
+                    label: Text(_deploying ? 'Deploying SQLite Worker...' : 'Deploy Relay Now'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _deploying ? null : () => _runCloudflareDeploy(isRedeploy: true),
+                    icon: const BbblIcon('refresh', size: 15, color: BbblColors.textPrimary),
+                    label: Text(_deploying ? 'Updating...' : 'Redeploy / Update Worker'),
+                  ),
+                ],
               ),
               if (_deployLogs.isNotEmpty) ...[
                 const SizedBox(height: 12),

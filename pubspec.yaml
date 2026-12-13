@@ -66,3 +66,5 @@ flutter:
           weight: 400
         - asset: assets/fonts/JetBrainsMono-Medium.ttf
           weight: 500
+        - asset: assets/fonts/JetBrainsMono-Bold.ttf
+          weight: 700

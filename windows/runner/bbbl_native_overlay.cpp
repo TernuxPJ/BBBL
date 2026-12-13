@@ -94,11 +94,35 @@ bool PointInRect(int x, int y, const RECT& r) {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
+
+bool ContainsRtlChars(const std::wstring& text) {
+  for (wchar_t ch : text) {
+    if ((ch >= 0x0600 && ch <= 0x06FF) ||
+        (ch >= 0x0750 && ch <= 0x077F) ||
+        (ch >= 0x08A0 && ch <= 0x08FF) ||
+        (ch >= 0xFB50 && ch <= 0xFDFF) ||
+        (ch >= 0xFE70 && ch <= 0xFEFF)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::wstring GetExeDirectory() {
+  wchar_t buf[MAX_PATH] = {};
+  DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) return L"";
+  std::wstring full(buf, len);
+  size_t pos = full.find_last_of(L"\\/");
+  return (pos == std::wstring::npos) ? L"" : full.substr(0, pos);
+}
+
 }  // namespace
 
 BbblNativeOverlay::BbblNativeOverlay(flutter::BinaryMessenger* messenger) {
   Gdiplus::GdiplusStartupInput gdip_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &gdip_input, nullptr);
+  LoadBundledFonts();
 
   RegisterClasses();
 
@@ -158,10 +182,67 @@ BbblNativeOverlay::~BbblNativeOverlay() {
     DestroyWindow(tray_hwnd_);
     tray_hwnd_ = nullptr;
   }
+  font_collection_.reset();
   if (gdiplus_token_ != 0) {
     Gdiplus::GdiplusShutdown(gdiplus_token_);
     gdiplus_token_ = 0;
   }
+}
+
+void BbblNativeOverlay::LoadBundledFonts() {
+  std::wstring exe_dir = GetExeDirectory();
+  if (exe_dir.empty()) return;
+
+  std::wstring fonts_dir = exe_dir + L"\\data\\flutter_assets\\assets\\fonts\\";
+  const wchar_t* files[] = {
+      L"Inter-Regular.ttf",
+      L"Inter-Bold.ttf",
+      L"Vazirmatn-Regular.ttf",
+      L"Vazirmatn-Bold.ttf",
+      L"JetBrainsMono-Regular.ttf",
+      L"JetBrainsMono-Bold.ttf",
+  };
+
+  auto collection = std::make_unique<Gdiplus::PrivateFontCollection>();
+  bool loaded_any = false;
+  for (const wchar_t* fn : files) {
+    std::wstring path = fonts_dir + fn;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      if (collection->AddFontFile(path.c_str()) == Gdiplus::Ok) {
+        loaded_any = true;
+      }
+    }
+  }
+  if (loaded_any) {
+    font_collection_ = std::move(collection);
+  }
+}
+
+std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeFont(
+    const wchar_t* preferred_family,
+    const wchar_t* fallback_family,
+    float size_pt,
+    INT style) const {
+  if (font_collection_) {
+    Gdiplus::FontFamily fam(preferred_family, font_collection_.get());
+    if (fam.GetLastStatus() == Gdiplus::Ok) {
+      auto font = std::make_unique<Gdiplus::Font>(&fam, size_pt, style, Gdiplus::UnitPoint);
+      if (font->GetLastStatus() == Gdiplus::Ok) {
+        return font;
+      }
+    }
+  }
+  return std::make_unique<Gdiplus::Font>(fallback_family, size_pt, style, Gdiplus::UnitPoint);
+}
+
+std::unique_ptr<Gdiplus::Font> BbblNativeOverlay::MakeTextFont(
+    const std::wstring& text,
+    float size_pt,
+    INT style) const {
+  if (ContainsRtlChars(text)) {
+    return MakeFont(L"Vazirmatn", L"Segoe UI", size_pt, style);
+  }
+  return MakeFont(L"Inter", L"Segoe UI", size_pt, style);
 }
 
 void BbblNativeOverlay::RegisterClasses() {
@@ -428,7 +509,8 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                 &border,
                 1.0f);
 
-  Gdiplus::Font badge_font(L"Segoe UI", 13.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+  auto badge_font_ptr = MakeFont(L"Inter", L"Segoe UI", 13.0f, Gdiplus::FontStyleBold);
+  Gdiplus::Font& badge_font = *badge_font_ptr;
   Gdiplus::SolidBrush accent_brush(accent);
   Gdiplus::StringFormat center_fmt;
   center_fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -452,7 +534,8 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                   static_cast<Gdiplus::REAL>(S(6, scale)),
                   hov);
   }
-  Gdiplus::Font close_font(L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+  auto close_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& close_font = *close_font_ptr;
   Gdiplus::SolidBrush muted_brush(Gdiplus::Color(255, 148, 163, 184));
   Gdiplus::RectF close_rf(static_cast<Gdiplus::REAL>(toast_close_rect_.left),
                           static_cast<Gdiplus::REAL>(toast_close_rect_.top),
@@ -465,7 +548,8 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
   int text_w = w - text_x - pad - close_sz - S(6, scale);
 
   // Title + time
-  Gdiplus::Font title_font(L"Segoe UI", 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+  auto title_font_ptr = MakeTextFont(toast_title_, 10.5f, Gdiplus::FontStyleBold);
+  Gdiplus::Font& title_font = *title_font_ptr;
   Gdiplus::SolidBrush white_brush(Gdiplus::Color(255, 243, 246, 252));
   Gdiplus::StringFormat left_trim;
   left_trim.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
@@ -478,7 +562,8 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
                           static_cast<Gdiplus::REAL>(S(22, scale)));
   g.DrawString(toast_title_.c_str(), -1, &title_font, title_rc, &left_trim, &white_brush);
 
-  Gdiplus::Font time_font(L"Consolas", 8.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+  auto time_font_ptr = MakeFont(L"JetBrains Mono", L"Consolas", 8.5f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& time_font = *time_font_ptr;
   Gdiplus::StringFormat right_fmt;
   right_fmt.SetAlignment(Gdiplus::StringAlignmentFar);
   Gdiplus::RectF time_rc(static_cast<Gdiplus::REAL>(text_x + text_w - time_w),
@@ -488,7 +573,8 @@ void BbblNativeOverlay::PaintToast(HDC hdc, int w, int h) {
   g.DrawString(toast_time_.c_str(), -1, &time_font, time_rc, &right_fmt, &muted_brush);
 
   // Body (2-line wrapped, supports Persian & English cleanly)
-  Gdiplus::Font body_font(L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+  auto body_font_ptr = MakeTextFont(toast_body_, 9.5f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& body_font = *body_font_ptr;
   Gdiplus::SolidBrush sec_brush(Gdiplus::Color(255, 178, 192, 214));
   Gdiplus::StringFormat body_fmt;
   body_fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisWord);
@@ -720,12 +806,18 @@ void BbblNativeOverlay::PaintTray(HDC hdc, int w, int h) {
   g.DrawRectangle(&outer_pen, 0.6f, 0.6f, static_cast<Gdiplus::REAL>(w) - 1.2f,
                   static_cast<Gdiplus::REAL>(h) - 1.2f);
 
-  Gdiplus::Font bold_font(L"Segoe UI", 11.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-  Gdiplus::Font med_font(L"Segoe UI", 9.8f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
-  Gdiplus::Font btn_font(L"Segoe UI", 9.8f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-  Gdiplus::Font sub_font(L"Segoe UI", 9.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
-  Gdiplus::Font pill_font(L"Segoe UI", 8.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-  Gdiplus::Font mono_font(L"Consolas", 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+  auto bold_font_ptr = MakeFont(L"Inter", L"Segoe UI", 11.0f, Gdiplus::FontStyleBold);
+  Gdiplus::Font& bold_font = *bold_font_ptr;
+  auto med_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.8f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& med_font = *med_font_ptr;
+  auto btn_font_ptr = MakeFont(L"Inter", L"Segoe UI", 9.8f, Gdiplus::FontStyleBold);
+  Gdiplus::Font& btn_font = *btn_font_ptr;
+  auto sub_font_ptr = MakeTextFont(tray_state_.subtitle, 9.0f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& sub_font = *sub_font_ptr;
+  auto pill_font_ptr = MakeFont(L"Inter", L"Segoe UI", 8.5f, Gdiplus::FontStyleBold);
+  Gdiplus::Font& pill_font = *pill_font_ptr;
+  auto mono_font_ptr = MakeFont(L"JetBrains Mono", L"Consolas", 9.5f, Gdiplus::FontStyleRegular);
+  Gdiplus::Font& mono_font = *mono_font_ptr;
 
   Gdiplus::SolidBrush white_brush(white);
   Gdiplus::SolidBrush sec_brush(secondary);

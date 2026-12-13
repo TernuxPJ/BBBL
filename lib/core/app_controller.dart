@@ -112,6 +112,8 @@ class AppController extends ChangeNotifier {
   ToastNotice? get activeToast => _activeToast;
   Timer? _toastTimer;
   int _toastCounter = 0;
+  String? _lastRelayError;
+  DateTime? _lastRelayErrorAt;
 
   final Set<String> _alertedScheduleIds = <String>{};
   Timer? _backgroundTickTimer;
@@ -354,6 +356,13 @@ class AppController extends ChangeNotifier {
     }));
 
     _subs.add(_ws.errorStream.listen((err) {
+      final now = DateTime.now();
+      final isDuplicate = _lastRelayError == err &&
+          _lastRelayErrorAt != null &&
+          now.difference(_lastRelayErrorAt!).inSeconds < 30;
+      if (isDuplicate) return;
+      _lastRelayError = err;
+      _lastRelayErrorAt = now;
       showToast(title: 'Relay Notice', message: err, isError: true);
     }));
 
@@ -722,6 +731,7 @@ class AppController extends ChangeNotifier {
     final stats = await _deployer.fetchRoomStats(
       relayUrl: _settings.relayUrl,
       roomCode: _settings.roomCode,
+      proxySettings: _settings.proxySettings,
     );
     if (stats != null) {
       _storageStats = stats;

@@ -202,12 +202,14 @@ class _BbblHomeShellState extends State<_BbblHomeShell>
     final toast = widget.controller.activeToast;
     if (toast != null && toast.id != _lastNativeToastId) {
       _lastNativeToastId = toast.id;
-      NativeOverlayService.showDesktopToast(
-        title: toast.title,
-        body: toast.message,
-        timeText: BbblFormatters.formatMessageTime(toast.timestamp),
-        isError: toast.isError,
-      );
+      if (widget.controller.settings.notificationsEnabled) {
+        NativeOverlayService.showDesktopToast(
+          title: toast.title,
+          body: toast.message,
+          timeText: BbblFormatters.formatMessageTime(toast.timestamp),
+          isError: toast.isError,
+        );
+      }
     }
   }
 
