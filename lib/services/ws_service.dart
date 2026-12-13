@@ -649,11 +649,12 @@ class WsService {
 
       case BbblConstants.srvMediaChunkAck:
         final uid = (packet['upload_id'] ?? '').toString();
+        final rawSeq = packet['chunk_index'] ?? packet['seq'];
         if (uid.isNotEmpty && !_mediaChunkAckController.isClosed) {
           _mediaChunkAckController.add(
             MediaChunkAckEvent(
               uploadId: uid,
-              seq: (packet['seq'] is num) ? (packet['seq'] as num).toInt() : 0,
+              seq: (rawSeq is num) ? rawSeq.toInt() : 0,
               receivedChunks: (packet['received_chunks'] is num)
                   ? (packet['received_chunks'] as num).toInt()
                   : 0,
@@ -729,6 +730,7 @@ class WsService {
       'type': BbblConstants.pktMediaUploadStart,
       'upload_id': uploadId,
       'file_name': fileName,
+      'mime': mimeType,
       'mime_type': mimeType,
       'total_bytes': totalBytes,
       'total_chunks': totalChunks,
@@ -743,7 +745,9 @@ class WsService {
     return sendRaw({
       'type': BbblConstants.pktMediaUploadChunk,
       'upload_id': uploadId,
+      'chunk_index': seq,
       'seq': seq,
+      'data': dataB64,
       'data_b64': dataB64,
     });
   }

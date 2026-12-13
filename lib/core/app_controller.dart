@@ -1034,18 +1034,15 @@ class AppController extends ChangeNotifier {
     const chunkSize = BbblConstants.mediaChunkRawBytes;
     final totalChunks = max(1, (bytes.length / chunkSize).ceil());
 
+    final relayErrorCompleter = Completer<Object?>();
+    unawaited(relayErrorCompleter.future.catchError((Object _) => null));
     final readyFuture = _ws.mediaUploadReadyStream
         .firstWhere((id) => id == item.clientId)
-        .timeout(const Duration(seconds: 10));
+        .timeout(const Duration(seconds: 20));
 
     final errSub = _ws.mediaUploadErrorStream.listen((err) {
-      if (err.uploadId == item.clientId) {
-        _upsertPendingUpload(
-          item.copyWith(
-            status: MediaTransferStatus.failed,
-            errorMessage: err.message,
-          ),
-        );
+      if (err.uploadId == item.clientId && !relayErrorCompleter.isCompleted) {
+        relayErrorCompleter.completeError(Exception(err.message));
       }
     });
 
@@ -1061,7 +1058,10 @@ class AppController extends ChangeNotifier {
         throw Exception('Disconnected from relay.');
       }
 
-      await readyFuture;
+      await Future.any<Object?>(<Future<Object?>>[
+        readyFuture,
+        relayErrorCompleter.future,
+      ]);
 
       int sentBytes = 0;
       for (int seq = 0; seq < totalChunks; seq++) {
@@ -1076,7 +1076,7 @@ class AppController extends ChangeNotifier {
 
         final ackFuture = _ws.mediaChunkAckStream
             .firstWhere((ev) => ev.uploadId == item.clientId && ev.seq == seq)
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 30));
 
         final ok = _ws.sendMediaUploadChunk(
           uploadId: item.clientId,
@@ -1087,7 +1087,10 @@ class AppController extends ChangeNotifier {
           throw Exception('Connection lost during upload.');
         }
 
-        await ackFuture;
+        await Future.any<Object?>(<Future<Object?>>[
+          ackFuture,
+          relayErrorCompleter.future,
+        ]);
         sentBytes = end;
         _upsertPendingUpload(
           item.copyWith(

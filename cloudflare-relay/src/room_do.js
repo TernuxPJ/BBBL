@@ -582,7 +582,7 @@ export class BbblRoom extends DurableObject {
         const uploadId = String(packet.upload_id || '').trim();
         const totalChunks = Number(packet.total_chunks || 0);
         const totalBytes = Number(packet.total_bytes || 0);
-        const mime = String(packet.mime || 'application/octet-stream').trim().slice(0, 120);
+        const mime = String(packet.mime || packet.mime_type || 'application/octet-stream').trim().slice(0, 120);
         const fileName = sanitizeFilename(packet.file_name || 'attachment.bin');
 
         if (!uploadId || totalChunks <= 0 || totalChunks > MAX_MEDIA_CHUNKS) {
@@ -617,9 +617,17 @@ export class BbblRoom extends DurableObject {
       case 'media_upload_chunk': {
         if (!meta.userId) return;
         const uploadId = String(packet.upload_id || '').trim();
-        const chunkIndex = Number(packet.chunk_index);
-        const data = typeof packet.data === 'string' ? packet.data : '';
-        if (!uploadId || !Number.isInteger(chunkIndex) || chunkIndex < 0 || !data) return;
+        const rawIdx = packet.chunk_index !== undefined ? packet.chunk_index : packet.seq;
+        const chunkIndex = Number(rawIdx);
+        const data = typeof packet.data === 'string'
+          ? packet.data
+          : (typeof packet.data_b64 === 'string' ? packet.data_b64 : '');
+        if (!uploadId || !Number.isInteger(chunkIndex) || chunkIndex < 0 || !data) {
+          if (uploadId) {
+            this._send(ws, { type: 'media_upload_error', upload_id: uploadId, message: 'Malformed media chunk payload.' });
+          }
+          return;
+        }
 
         const metaRows = this.sql
           .exec('SELECT sender_id, total_chunks FROM media_meta WHERE upload_id = ? AND completed = 0', uploadId)
@@ -644,6 +652,7 @@ export class BbblRoom extends DurableObject {
           type: 'media_chunk_ack',
           upload_id: uploadId,
           chunk_index: chunkIndex,
+          seq: chunkIndex,
           received_chunks: Number(cntRow?.cnt || 0),
           total_chunks: totalChunks,
         });
