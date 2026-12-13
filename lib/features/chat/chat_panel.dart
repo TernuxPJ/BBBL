@@ -1685,6 +1685,8 @@ class _ChatPanelState extends State<ChatPanel> {
                               color: BbblColors.textMuted,
                               fontSize: 13,
                             ),
+                            isDense: true,
+                            isCollapsed: true,
                             filled: false,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,

@@ -316,6 +316,7 @@ class CfIpScannerService {
       final responseText = await _readProbeResponse(
         secureSocket,
         Duration(milliseconds: max(300, timeoutMs - totalSw.elapsedMilliseconds)),
+        isBbblRelayHost: isBbblRelayHost,
       );
       totalSw.stop();
 
@@ -332,8 +333,18 @@ class CfIpScannerService {
           statusMatch != null ? int.tryParse(statusMatch.group(1)!) ?? 0 : 0;
       // Strictly require HTTP 200 so HTTP 403 / Error 1003 / captive portals are never accepted.
       if (statusCode != 200) return null;
-      if (isBbblRelayHost && !responseText.contains('"ok"')) return null;
-      if (!isBbblRelayHost && !responseText.contains('colo=')) return null;
+      final lowerResp = responseText.toLowerCase();
+      if (isBbblRelayHost &&
+          !responseText.contains('"ok"') &&
+          !responseText.contains('bbbl-relay') &&
+          !lowerResp.contains('cf-ray:')) {
+        return null;
+      }
+      if (!isBbblRelayHost &&
+          !responseText.contains('colo=') &&
+          !lowerResp.contains('cf-ray:')) {
+        return null;
+      }
 
       // Extract Cloudflare datacenter colo from `cf-ray: ...-FRA` header or `colo=FRA` body.
       var colo = '';
@@ -372,8 +383,9 @@ class CfIpScannerService {
 
   static Future<String> _readProbeResponse(
     RawSecureSocket socket,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    required bool isBbblRelayHost,
+  }) async {
     final completer = Completer<String>();
     final buf = <int>[];
     StreamSubscription<RawSocketEvent>? sub;
@@ -391,19 +403,23 @@ class CfIpScannerService {
             final chunk = socket.read();
             if (chunk == null || chunk.isEmpty) break;
             buf.addAll(chunk);
-            if (buf.length >= 1024) {
+            if (buf.length >= 2048) {
               finish();
               break;
             }
           }
-          // If we already got headers + trace colo or enough bytes, finish early.
+          // Only finish early once headers AND expected body marker have arrived.
           if (!completer.isCompleted && buf.length >= 120) {
             final text = latin1.decode(buf);
-            if (text.contains('\r\n\r\n') &&
-                (text.toLowerCase().contains('cf-ray:') ||
-                    text.contains('colo=') ||
-                    buf.length >= 512)) {
-              finish();
+            final headerEnd = text.indexOf('\r\n\r\n');
+            if (headerEnd != -1) {
+              final body = text.substring(headerEnd + 4);
+              final hasExpectedBody = isBbblRelayHost
+                  ? (body.contains('"ok"') || body.contains('bbbl-relay'))
+                  : body.contains('colo=');
+              if (hasExpectedBody) {
+                finish();
+              }
             }
           }
         } else if (event == RawSocketEvent.readClosed ||

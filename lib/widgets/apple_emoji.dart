@@ -220,8 +220,10 @@ class AppleEmojiComposerOverlay extends StatelessWidget {
                           1.0,
                           constraints.maxWidth - contentPadding.horizontal,
                         );
+                        final resolvedStyle =
+                            DefaultTextStyle.of(context).style.merge(style);
                         final painter = TextPainter(
-                          text: TextSpan(text: text, style: style),
+                          text: TextSpan(text: text, style: resolvedStyle),
                           textDirection: textDirection,
                           textScaler: textScaler,
                         )..layout(minWidth: maxTextWidth, maxWidth: maxTextWidth);
