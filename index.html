@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BBBL — Private 2-Person Desktop Messenger</title>
+  <meta name="description" content="BBBL is a private, real-time 2-person Windows desktop messenger with voice messages, live presence, Apple emojis, Telegram-style proxy support (SOCKS5 / HTTP / MTProto), and 1-click self-hosted relay." />
+  <link rel="canonical" href="https://bbbl.ir/" />
+  <link rel="icon" href="./favicon.ico?v=1.0.9-1797146892" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://bbbl.ir/" />
+  <meta property="og:title" content="BBBL — Private 2-Person Desktop Messenger" />
+  <meta property="og:description" content="Real-time 2-person private Windows chat, voice messages, Apple emojis, live game presence, and built-in SOCKS5 / HTTP / MTProto proxy support." />
+  <meta property="og:image" content="https://bbbl.ir/assets/branding/bbbl_banner.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#08080A" />
+  <link rel="preload" href="./assets/fonts/Inter-Regular.ttf?v=1.0.9-1797146892" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Inter-Bold.ttf?v=1.0.9-1797146892" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Vazirmatn-Regular.ttf?v=1.0.9-1797146892" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/Vazirmatn-Bold.ttf?v=1.0.9-1797146892" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="./assets/fonts/JetBrainsMono-Regular.ttf?v=1.0.9-1797146892" as="font" type="font/ttf" crossorigin />
+  <link rel="stylesheet" href="./styles.css?v=1.0.11-1797147631" />
+</head>
+<body>
+    <!-- Initial Font & App Preloader -->
+  <div id="page-loader" class="page-loader" aria-hidden="true">
+    <div class="page-loader-inner">
+      <div class="page-loader-ring"></div>
+      <div class="page-loader-brand">BBBL</div>
+    </div>
+  </div>
+  <!-- Language Switch Top Loader Bar -->
+  <div id="lang-loader" class="lang-loader" aria-hidden="true"></div>
+<div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <!-- Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="assets/branding/bbbl_logo.png" alt="BBBL" />
+        <span>BBBL</span>
+        <span class="brand-pill" id="nav-version">v1.0.4</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" class="nav-link" data-i18n="nav_features">Features</a>
+        <a href="#setup" class="nav-link" data-i18n="nav_setup">Quick Setup</a>
+        <a href="#faq" class="nav-link" data-i18n="nav_faq">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-segmented" id="lang-segmented" data-lang="en" role="group" aria-label="Language switcher">
+          <div class="lang-thumb" aria-hidden="true"></div>
+          <button type="button" class="lang-opt active" data-set-lang="en">EN</button>
+          <button type="button" class="lang-opt" data-set-lang="fa">فارسی</button>
+        </div>
+        <a href="#download" id="nav-download" class="btn btn-primary btn-sm" data-i18n="nav_download">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-content" id="page-content">
+    <main id="top">
+      <!-- Hero -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-badge hero-stagger" style="--d:40ms;">
+            <span class="pulse-dot"></span>
+            <span id="hero-badge-text" data-i18n="hero_badge">Windows 10 / 11 (x64) · Strict 2-Person Private Rooms</span>
+          </div>
+
+          <h1 class="hero-stagger" style="--d:110ms;" data-i18n="hero_title">A private space built strictly for two.</h1>
+          <p class="hero-sub hero-stagger" style="--d:180ms;" data-i18n="hero_sub">
+            Fast monochrome desktop chat with voice messages, Apple emojis, live game presence, Telegram-style proxy support, and a 1-click private relay you own completely.
+          </p>
+
+          <div class="hero-cta hero-stagger" style="--d:240ms;">
+            <a href="#download" id="hero-download" class="btn btn-primary btn-lg">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="hero-download-label" data-i18n="hero_dl">Download for Windows</span>
+            </a>
+            <button type="button" id="hero-notes-btn" class="btn btn-secondary btn-lg"><span data-i18n="hero_changelog">Release Notes</span></button>
+          </div>
+
+          <div class="hero-meta hero-stagger" style="--d:300ms;">
+            <span class="mono" id="release-meta">v1.0.4 · Setup-x64.exe</span>
+            <span>•</span>
+            <span id="release-live-info" data-i18n="hero_free">100% Free · Official Windows x64 Build</span>
+            <span>•</span>
+            <button type="button" id="open-changelog" data-i18n="hero_changelog">Release Notes</button>
+          </div>
+
+          <!-- Interactive React-like Desktop Preview -->
+          <div class="preview-shell hero-stagger" style="--d:360ms;" id="interactive-preview">
+            <div class="preview-titlebar">
+              <div class="preview-brand">
+                <img src="assets/branding/bbbl_logo.png" alt="BBBL" />
+                <span>BBBL</span>
+                <span class="mono" style="color:var(--text-muted);font-weight:500;">#BBBL-01</span>
+              </div>
+
+              <div class="preview-tabs" id="preview-tabs" data-tab="chat" role="tablist">
+                <div class="preview-tab-thumb" aria-hidden="true"></div>
+                <button class="preview-tab active" data-tab="chat" type="button" data-i18n="tab_chat">Chat</button>
+                <button class="preview-tab" data-tab="proxy" type="button" data-i18n="tab_proxy">Proxy</button>
+              </div>
+
+              <div class="preview-win-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+            </div>
+
+            <div class="preview-body">
+              <aside class="preview-sidebar">
+                <div class="sidebar-card">
+                  <div class="user-row">
+                    <div class="avatar-circle">
+                      <span>M</span>
+                      <span class="status-dot status-online" id="self-status-dot"></span>
+                    </div>
+                    <div>
+                      <div class="user-name" data-i18n="demo_you">You</div>
+                      <div class="user-sub" id="self-status-text">Online · At Desk</div>
+                    </div>
+                  </div>
+                  <div class="status-pills" id="status-switcher">
+                    <button type="button" class="status-pill-btn active" data-status="online" data-i18n="st_online">Online</button>
+                    <button type="button" class="status-pill-btn" data-status="gaming" data-i18n="st_gaming">Gaming</button>
+                    <button type="button" class="status-pill-btn" data-status="idle" data-i18n="st_afk">AFK</button>
+                    <button type="button" class="status-pill-btn" data-status="busy" data-i18n="st_busy">Busy</button>
+                  </div>
+                </div>
+
+                <div class="sidebar-card">
+                  <div class="user-row">
+                    <div class="avatar-circle">
+                      <span>S</span>
+                      <span class="status-dot status-gaming"></span>
+                    </div>
+                    <div>
+                      <div class="user-name" data-i18n="demo_partner">Partner</div>
+                      <div class="user-sub" data-i18n="demo_partner_sub">In Game · Live</div>
+                    </div>
+                  </div>
+                  <div class="game-pill">
+                    <span>Counter-Strike 2</span>
+                    <span class="mono" style="color:var(--text-2);">42m</span>
+                  </div>
+                </div>
+
+                <div class="room-chip">
+                  <span style="color:var(--text-2);" data-i18n="demo_route">Route</span>
+                  <span class="mono" id="active-route-label" style="color:var(--online);">SOCKS5 · 48ms</span>
+                </div>
+              </aside>
+
+              <div class="preview-main-wrap">
+                <!-- Chat Tab -->
+                <div class="preview-main" id="panel-chat">
+                  <div class="chat-feed" id="chat-feed"></div>
+                  <form class="chat-composer" id="chat-form">
+                    <input type="text" id="chat-input" autocomplete="off" placeholder="Try typing a message in English or فارسی (click any bubble to react)..." data-i18n-placeholder="demo_placeholder" />
+                    <button type="submit" class="btn btn-primary btn-sm" data-i18n="demo_send">Send</button>
+                  </form>
+                </div>
+
+                <!-- Proxy Tab -->
+                <div class="preview-main" id="panel-proxy" style="display:none;">
+                  <div style="margin-bottom:12px;">
+                    <div style="font-size:14px;font-weight:600;margin-bottom:4px;" data-i18n="proxy_panel_title">Telegram-Style Proxy Manager</div>
+                    <div style="font-size:12.5px;color:var(--text-2);" data-i18n="proxy_panel_sub">Switch routes instantly with live latency checks and auto-failover.</div>
+                  </div>
+                  <div class="proxy-list" id="proxy-list"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features Bento -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-header reveal">
+            <div class="section-eyebrow" data-i18n="feat_eyebrow">Built for Speed &amp; Privacy</div>
+            <h2 class="section-title" data-i18n="feat_title">Everything a 2-person messenger needs. Nothing it doesn't.</h2>
+            <p class="section-desc" data-i18n="feat_desc">Zero bloat, zero ads, zero third-party tracking. Pure monochrome desktop focus.</p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card reveal" style="--stagger:0ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <h3 data-i18n="f1_t">Strict 2-Person Rooms</h3>
+              <p data-i18n="f1_d">Enforced directly on your private relay server. Any third connection is automatically rejected so your room stays strictly between two people.</p>
+            </article>
+
+            <article class="bento-card reveal" style="--stagger:70ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              </div>
+              <h3 data-i18n="f2_t">Voice Messages</h3>
+              <p data-i18n="f2_d">Record and send crisp voice notes straight from the chat bar with inline playback, duration tracking, and instant microphone selection.</p>
+            </article>
+
+            <article class="bento-card reveal" style="--stagger:140ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </div>
+              <h3 data-i18n="f3_t">SOCKS5, HTTP &amp; MTProto Proxy</h3>
+              <p data-i18n="f3_d">Telegram-inspired proxy settings with custom server lists, live ping checks, system proxy mode, and auto-switch when direct connections are blocked.</p>
+            </article>
+
+            <article class="bento-card reveal" style="--stagger:210ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </div>
+              <h3 data-i18n="f4_t">Apple Emojis &amp; Full Controls</h3>
+              <p data-i18n="f4_d">Complete offline Apple emoji set in messages &amp; reactions, plus reply, edit, 1-way &amp; 2-way delete, pin, photo lightbox, search, and chat export.</p>
+            </article>
+
+            <article class="bento-card reveal" style="--stagger:280ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4"/><path d="M8 10v4"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg>
+              </div>
+              <h3 data-i18n="f5_t">Live Game Detection</h3>
+              <p data-i18n="f5_d">Automatically detects 70+ PC games in the background with zero console flashes, shows what you're playing, and restores your status when you exit.</p>
+            </article>
+
+            <article class="bento-card reveal" style="--stagger:350ms;">
+              <div class="bento-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </div>
+              <h3 data-i18n="f6_t">1-Click Private Relay</h3>
+              <p data-i18n="f6_d">Deploy or redeploy your own free Cloudflare relay straight from Settings in one click — no terminal, no server bills, 5 GB free room storage.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3-Step Setup -->
+      <section class="section" id="setup">
+        <div class="container">
+          <div class="section-header reveal">
+            <div class="section-eyebrow" data-i18n="setup_eyebrow">Zero-Friction Onboarding</div>
+            <h2 class="section-title" data-i18n="setup_title">Live in under 60 seconds</h2>
+            <p class="section-desc" data-i18n="setup_desc">No accounts, no phone numbers, and no command-line setup required.</p>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-card reveal" style="--stagger:0ms;">
+              <div class="step-num">01</div>
+              <h3 data-i18n="s1_t">Install BBBL</h3>
+              <p data-i18n="s1_d">Download the Windows x64 installer and launch BBBL. Offline English &amp; Persian fonts are built right in.</p>
+            </div>
+            <div class="step-card reveal" style="--stagger:90ms;">
+              <div class="step-num">02</div>
+              <h3 data-i18n="s2_t">Deploy Your Relay</h3>
+              <p data-i18n="s2_d">Open Settings → Cloudflare Relay, paste an "Edit Cloudflare Workers" API token, and click Deploy Relay Now. Update anytime with 1 click.</p>
+            </div>
+            <div class="step-card reveal" style="--stagger:180ms;">
+              <div class="step-num">03</div>
+              <h3 data-i18n="s3_t">Share Your Room Code</h3>
+              <p data-i18n="s3_d">Send your relay URL and room code (like BBBL-01) to your partner. Once both of you join, the room locks strictly to you two.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section" id="faq">
+        <div class="container">
+          <div class="section-header reveal">
+            <div class="section-eyebrow" data-i18n="faq_eyebrow">Questions</div>
+            <h2 class="section-title" data-i18n="faq_title">Frequently Asked Questions</h2>
+          </div>
+
+          <div class="faq-list" id="faq-list"></div>
+        </div>
+      </section>
+
+      <!-- Bottom CTA -->
+      <section class="section" style="padding-top:24px;">
+        <div class="container">
+          <div class="cta-box reveal">
+            <h2 data-i18n="cta_title">Ready for your own private desktop space?</h2>
+            <p data-i18n="cta_desc">Download BBBL for Windows 10/11 and start chatting in a fast, monochrome room built exclusively for two.</p>
+            <div class="hero-cta" style="margin-bottom:0;">
+              <a href="#download" id="bottom-download" class="btn btn-primary btn-lg" data-i18n="hero_dl">Download for Windows</a>
+        <a href="#features" class="btn btn-secondary btn-lg" data-i18n="nav_features">Features</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="assets/branding/bbbl_logo.png" alt="BBBL" width="22" height="22" style="border-radius:5px;" />
+          <span>BBBL · <span class="mono">bbbl.ir</span></span>
+        </div>
+        <div class="footer-links">
+          <span style="color:var(--text-muted);">© 2026 BBBL · All Rights Reserved</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Sonner-style Toast -->
+  <div class="toast-pill" id="toast-pill" role="status" aria-live="polite">
+    <span class="pulse-dot"></span>
+    <span id="toast-text"></span>
+  </div>
+
+  <!-- Release Notes Modal -->
+  <div class="modal-backdrop" id="changelog-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="modal-title">Release Notes</strong>
+        <button type="button" class="btn btn-secondary btn-sm" id="close-changelog">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body">Loading latest release notes...</div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=1.0.11-1797147631" defer></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "tag": "v1.0.8",
+  "assetName": "BBBL-v1.0.8-Setup-x64.exe",
+  "size": 0,
+  "downloadUrl": "#download",
+  "body": "## BBBL v1.0.8 — Windows x64 Installer\n\n- **Pure Monochrome Desktop Client** (`BBBL.exe`) packaged with Inno Setup\n- **Private 2-Person Real-Time Relay** with instant messaging, typing indicators & voice notes\n- **Offline English & Persian Typography** (`Inter`, `Vazirmatn`, `JetBrainsMono`) & full Apple Emojis\n- **Built-in Proxy Support** (SOCKS5 / HTTP / MTProto) & live PC game activity status"
+}
