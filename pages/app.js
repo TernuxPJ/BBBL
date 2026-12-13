@@ -254,9 +254,8 @@
     if (!nextLang || nextLang === state.lang) return;
     const loader = $('lang-loader');
     if (loader) loader.classList.add('active');
-    document.body.classList.add('lang-switching');
 
-    const run = () => {
+    const applyNext = () => {
       state.lang = nextLang;
       try { localStorage.setItem('bbbl_lang', nextLang); } catch (_) {}
       applyTranslations();
@@ -265,27 +264,28 @@
       applyReleaseInfo();
     };
 
-    const finish = () => {
-      requestAnimationFrame(() => {
-        document.body.classList.remove('lang-switching');
-        if (loader) setTimeout(() => loader.classList.remove('active'), 180);
-      });
+    const done = () => {
+      if (loader) setTimeout(() => loader.classList.remove('active'), 180);
+      showToast(i18n[state.lang].toast_lang);
     };
 
     if (document.startViewTransition) {
       try {
-        const vt = document.startViewTransition(run);
-        vt.finished.finally(finish);
-      } catch (_) {
-        run();
-        finish();
-      }
-    } else {
-      setTimeout(() => {
-        run();
-        finish();
-      }, 90);
+        const vt = document.startViewTransition(applyNext);
+        vt.finished.finally(done);
+        return;
+      } catch (_) {}
     }
+
+    // Fallback smooth OUT -> swap -> IN
+    document.body.classList.add('lang-switching');
+    setTimeout(() => {
+      applyNext();
+      requestAnimationFrame(() => {
+        document.body.classList.remove('lang-switching');
+        done();
+      });
+    }, 170);
   }
 
   function renderChat() {
@@ -579,16 +579,32 @@
       btn.addEventListener('click', () => switchLanguage(btn.dataset.setLang));
     });
 
-    // Sliding preview tabs
+    // Sliding preview tabs (smooth OUT -> swap -> IN)
     const tabsWrap = $('preview-tabs');
+    let tabTimer = null;
     document.querySelectorAll('.preview-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (state.tab === btn.dataset.tab) return;
+        const outgoing = state.tab === 'chat' ? $('panel-chat') : $('panel-proxy');
+        const incoming = btn.dataset.tab === 'chat' ? $('panel-chat') : $('panel-proxy');
         state.tab = btn.dataset.tab;
         if (tabsWrap) tabsWrap.dataset.tab = state.tab;
         document.querySelectorAll('.preview-tab').forEach((b) => b.classList.toggle('active', b === btn));
-        $('panel-chat').style.display = state.tab === 'chat' ? 'flex' : 'none';
-        $('panel-proxy').style.display = state.tab === 'proxy' ? 'flex' : 'none';
+        clearTimeout(tabTimer);
+        if (outgoing) outgoing.classList.add('panel-out');
+        tabTimer = setTimeout(() => {
+          if (outgoing) {
+            outgoing.style.display = 'none';
+            outgoing.classList.remove('panel-out');
+          }
+          if (incoming) {
+            incoming.classList.add('panel-out');
+            incoming.style.display = 'flex';
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => incoming.classList.remove('panel-out'));
+            });
+          }
+        }, 160);
       });
     });
 
@@ -663,17 +679,18 @@
       if (e.key === 'Escape') modal.classList.remove('open');
     });
 
-    // Scroll reveal observer
+    // Scroll reveal observer (smooth IN when entering, smooth OUT when leaving)
     const io = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             entry.target.classList.add('visible');
-            io.unobserve(entry.target);
+          } else {
+            entry.target.classList.remove('visible');
           }
         });
       },
-      { threshold: 0.1 }
+      { threshold: 0.08, rootMargin: '0px 0px -4% 0px' }
     );
     document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
   }

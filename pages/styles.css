@@ -124,19 +124,21 @@ body {
   min-height: 100vh;
 }
 
-/* Native View Transitions API for silky language switch */
+/* Native View Transitions API for silky language IN & OUT */
 ::view-transition-old(root) {
-  animation: vtOut 220ms var(--ease-spring) forwards;
+  animation: vtOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 ::view-transition-new(root) {
-  animation: vtIn 320ms var(--ease-spring) forwards;
+  animation: vtIn 340ms var(--ease-spring) forwards;
 }
 @keyframes vtOut {
-  from { opacity: 1; filter: blur(0px); transform: scale(1); }
-  to   { opacity: 0; filter: blur(6px); transform: scale(0.992); }
+  from { opacity: 1; filter: blur(0px); transform: scale(1) translateY(0); }
+  to   { opacity: 0; filter: blur(5px); transform: scale(0.988) translateY(-4px); }
 }
 @keyframes vtIn {
-  from { opacity: 0; filter: blur(6px); transform: scale(1.008); }
+  from { opacity: 0; filter: blur(5px); transform: scale(1.012) translateY(6px); }
+  to   { opacity: 1; filter: blur(0px); transform: scale(1) translateY(0); }
+}
   to   { opacity: 1; filter: blur(0px); transform: scale(1); }
 }
 
@@ -1152,7 +1154,7 @@ html[dir="rtl"] .hero h1 {
 .footer-links { display: flex; align-items: center; gap: 18px; }
 .footer-links a:hover { color: var(--text); }
 
-/* React Sonner-Style Floating Toast */
+/* React Sonner-Style Floating Toast (Silky IN & OUT) */
 .toast-pill {
   position: fixed;
   bottom: 22px;
@@ -1171,35 +1173,49 @@ html[dir="rtl"] .hero h1 {
   font-weight: 600;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
   opacity: 0;
-  transform: translateY(14px) scale(0.96);
+  visibility: hidden;
+  filter: blur(4px);
+  transform: translateY(18px) scale(0.94);
   pointer-events: none;
-  transition: opacity 240ms var(--ease-spring), transform 280ms var(--ease-spring);
+  transition:
+    opacity 240ms var(--ease-spring),
+    transform 300ms var(--ease-spring),
+    filter 240ms var(--ease-spring),
+    visibility 240ms var(--ease-spring);
 }
 
 .toast-pill.show {
   opacity: 1;
+  visibility: visible;
+  filter: blur(0px);
   transform: translateY(0) scale(1);
 }
 
-/* Changelog Modal */
+/* Changelog Modal (Smooth IN & OUT Spring) */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 100;
   background: rgba(0, 0, 0, 0.72);
   backdrop-filter: blur(10px);
-  display: none;
+  display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 240ms var(--ease-spring),
+    visibility 240ms var(--ease-spring),
+    backdrop-filter 240ms var(--ease-spring);
 }
 
 .modal-backdrop.open {
-  display: flex;
-  animation: fadeIn 0.18s ease;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
-
-@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 
 .modal-card {
   width: 100%;
@@ -1212,11 +1228,20 @@ html[dir="rtl"] .hero h1 {
   background: var(--surface);
   overflow: hidden;
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
-  animation: modalSpring 280ms var(--ease-spring);
+  opacity: 0;
+  filter: blur(5px);
+  transform: translateY(18px) scale(0.95);
+  transition:
+    opacity 260ms var(--ease-spring),
+    transform 320ms var(--ease-spring),
+    filter 260ms var(--ease-spring);
 }
 
-@keyframes modalSpring {
-  from { opacity: 0; transform: translateY(12px) scale(0.96); }
+.modal-backdrop.open .modal-card {
+  opacity: 1;
+  filter: blur(0px);
+  transform: translateY(0) scale(1);
+}
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
@@ -1237,15 +1262,16 @@ html[dir="rtl"] .hero h1 {
   line-height: 1.7;
 }
 
-/* Scroll reveal with stagger support */
+/* Scroll reveal with smooth bidirectional IN & OUT */
 .reveal {
   opacity: 0;
-  transform: translateY(20px) scale(0.985);
-  filter: blur(4px);
+  transform: translateY(22px) scale(0.982);
+  filter: blur(5px);
+  will-change: opacity, transform, filter;
   transition:
-    opacity 620ms var(--ease-spring) var(--stagger, 0ms),
-    transform 620ms var(--ease-spring) var(--stagger, 0ms),
-    filter 540ms var(--ease-spring) var(--stagger, 0ms);
+    opacity 540ms var(--ease-spring) var(--stagger, 0ms),
+    transform 580ms var(--ease-spring) var(--stagger, 0ms),
+    filter 480ms var(--ease-spring) var(--stagger, 0ms);
 }
 
 .reveal.visible {
@@ -1456,4 +1482,23 @@ main, .site-footer {
 }
 .rn-copy-btn:hover {
   background: var(--surface-3);
+}
+
+/* === Smooth Panel Tab IN & OUT Transitions === */
+.preview-panel {
+  transition: opacity 220ms var(--ease-spring), transform 260ms var(--ease-spring), filter 220ms var(--ease-spring);
+}
+.preview-panel.panel-out {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+  filter: blur(3px);
+}
+.page-loader.hidden .page-loader-inner {
+  opacity: 0;
+  transform: scale(0.9);
+  filter: blur(6px);
+  transition: opacity 260ms var(--ease-spring), transform 280ms var(--ease-spring), filter 260ms var(--ease-spring);
+}
+.page-loader-inner {
+  transition: opacity 260ms var(--ease-spring), transform 280ms var(--ease-spring), filter 260ms var(--ease-spring);
 }
