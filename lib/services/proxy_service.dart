@@ -199,16 +199,50 @@ class ProxyService {
   }
 
   /// Checks live proxy reachability & handshake latency (ms).
+  /// Resolves IPv4 first to avoid Windows dual-stack stalls, enforces a hard
+  /// timeout so the UI never hangs on "checking...", and falls back to an
+  /// active Windows System Proxy for MTProto/TCP reachability if direct TCP is blocked.
   static Future<ProxyCheckResult> checkProxy(ProxyEntry proxy) async {
+    final host = proxy.host.trim();
+    if (host.isEmpty || proxy.port <= 0 || proxy.port > 65535) {
+      return const ProxyCheckResult(online: false, detail: 'invalid address');
+    }
+
+    try {
+      return await _checkProxyDirect(proxy, host)
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {
+      return const ProxyCheckResult(online: false, detail: 'timed out');
+    }
+  }
+
+  static Future<ProxyCheckResult> _checkProxyDirect(
+    ProxyEntry proxy,
+    String host,
+  ) async {
+    // Resolve IPv4 first so Windows doesn't hang on unreachable AAAA records.
+    dynamic target = InternetAddress.tryParse(host);
+    if (target == null) {
+      try {
+        final v4 = await InternetAddress.lookup(
+          host,
+          type: InternetAddressType.IPv4,
+        ).timeout(const Duration(seconds: 2));
+        if (v4.isNotEmpty) target = v4.first;
+      } catch (_) {}
+    }
+    target ??= host;
+
     final sw = Stopwatch()..start();
     RawSocket? rawSocket;
     StreamSubscription<RawSocketEvent>? sub;
     try {
       rawSocket = await RawSocket.connect(
-        proxy.host,
+        target,
         proxy.port,
-        timeout: const Duration(seconds: 5),
-      );
+        timeout: const Duration(seconds: 4),
+      ).timeout(const Duration(seconds: 4));
+
       if (proxy.type == ProxyType.socks5) {
         final reader = _RawSocketReader(rawSocket);
         sub = reader.subscription;
@@ -217,25 +251,65 @@ class ProxyService {
           rawSocket,
           hasAuth ? const [0x05, 0x02, 0x00, 0x02] : const [0x05, 0x01, 0x00],
         );
-        final resp = await reader.readExact(2).timeout(const Duration(seconds: 4));
+        final resp =
+            await reader.readExact(2).timeout(const Duration(seconds: 3));
         if (resp[0] != 0x05 || resp[1] == 0xFF) {
           return const ProxyCheckResult(online: false, detail: 'SOCKS5 rejected');
         }
       }
+
       sw.stop();
+      final ms = sw.elapsedMilliseconds.clamp(1, 9999);
       return ProxyCheckResult(
         online: true,
-        latencyMs: sw.elapsedMilliseconds.clamp(1, 9999),
+        latencyMs: ms,
         detail: proxy.type == ProxyType.mtproto ? 'MTProto reachable' : 'online',
       );
     } catch (_) {
+      // If direct TCP failed for MTProto (e.g. local VPN/system proxy required),
+      // try probing reachability through the active Windows system proxy.
+      if (proxy.type == ProxyType.mtproto) {
+        final sysProxy = await _detectSystemProxy();
+        if (sysProxy != null &&
+            !(sysProxy.host == host && sysProxy.port == proxy.port)) {
+          final sw2 = Stopwatch()..start();
+          RawSocket? tunSock;
+          StreamSubscription<RawSocketEvent>? tunSub;
+          try {
+            final res = await _openTunneledRawSocket(
+              proxy: sysProxy,
+              targetHost: host,
+              targetPort: proxy.port,
+              isSecure: false,
+              timeout: const Duration(seconds: 4),
+            ).timeout(const Duration(seconds: 4));
+            tunSock = res.socket;
+            tunSub = res.reader.subscription;
+            sw2.stop();
+            return ProxyCheckResult(
+              online: true,
+              latencyMs: sw2.elapsedMilliseconds.clamp(1, 9999),
+              detail: 'MTProto reachable',
+            );
+          } catch (_) {
+            // Fall through to unavailable
+          } finally {
+            try {
+              await tunSub?.cancel();
+            } catch (_) {}
+            try {
+              tunSock?.destroy();
+            } catch (_) {}
+          }
+        }
+      }
       return const ProxyCheckResult(online: false, detail: 'unavailable');
     } finally {
       try {
         await sub?.cancel();
       } catch (_) {}
       try {
-        rawSocket?.close();
+        rawSocket?.destroy();
       } catch (_) {}
     }
   }

@@ -53,12 +53,24 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
       _checkingIds.add(entry.id);
       _checks[entry.id] = null;
     });
-    final res = await ProxyService.checkProxy(entry);
-    if (!mounted) return;
-    setState(() {
-      _checkingIds.remove(entry.id);
-      _checks[entry.id] = res;
-    });
+    ProxyCheckResult res =
+        const ProxyCheckResult(online: false, detail: 'unavailable');
+    try {
+      res = await ProxyService.checkProxy(entry).timeout(
+        const Duration(seconds: 7),
+        onTimeout: () =>
+            const ProxyCheckResult(online: false, detail: 'timed out'),
+      );
+    } catch (_) {
+      res = const ProxyCheckResult(online: false, detail: 'unavailable');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checkingIds.remove(entry.id);
+          _checks[entry.id] = res;
+        });
+      }
+    }
   }
 
   Future<void> _pasteProxyFromClipboard() async {
@@ -79,8 +91,8 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
       activeProxyId: parsed.id,
       proxies: nextList,
     );
-    await _saveDraft(next);
     _checkSingleProxy(parsed);
+    await _saveDraft(next);
   }
 
   Future<void> _openEditProxyDialog({ProxyEntry? existing}) async {
@@ -104,8 +116,8 @@ class _ProxySettingsDialogState extends State<ProxySettingsDialog> {
       activeProxyId: result.id,
       proxies: list,
     );
-    await _saveDraft(next);
     _checkSingleProxy(result);
+    await _saveDraft(next);
   }
 
   Future<void> _deleteProxy(ProxyEntry entry) async {

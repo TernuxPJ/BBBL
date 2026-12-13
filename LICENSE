@@ -1,201 +1,137 @@
 ================================================================================
                         BBBL PROPRIETARY SOFTWARE LICENSE
-                   STRICT ALL RIGHTS RESERVED COPYRIGHT NOTICE
+                         STRICT ALL RIGHTS RESERVED NOTICE
 ================================================================================
 
 Copyright (c) 2026 oryvexofficial / Muvixo (https://bbbl.ir)
 All Rights Reserved.
 
-IMPORTANT — READ THIS LICENSE AGREEMENT CAREFULLY BEFORE ACCESSING, DOWNLOADING,
-INSTALLING, COPYING, OR USING ANY PART OF THIS SOFTWARE, WEBSITE, OR REPOSITORY.
-
-BY ACCESSING, DOWNLOADING, INSTALLING, OR USING THE SOFTWARE OR ANY ASSOCIATED
-FILES, YOU ACKNOWLEDGE THAT YOU HAVE READ THIS AGREEMENT, UNDERSTAND IT, AND
-AGREE TO BE LEGALLY BOUND BY ALL TERMS, CONDITIONS, AND RESTRICTIONS HEREIN.
-IF YOU DO NOT AGREE TO EVERY TERM OF THIS LICENSE, YOU MUST NOT DOWNLOAD,
-INSTALL, ACCESS, OR USE THE SOFTWARE AND MUST IMMEDIATELY DELETE ALL COPIES.
+READ THIS LICENSE AGREEMENT CAREFULLY. BY ACCESSING, DOWNLOADING, INSTALLING,
+VIEWING, OR USING THE BBBL SOFTWARE, WEBSITE, SOURCE CODE, OR ANY ASSOCIATED
+ASSETS, YOU AGREE TO BE LEGALLY BOUND BY ALL TERMS AND RESTRICTIONS BELOW.
 
 --------------------------------------------------------------------------------
 1. DEFINITIONS
 --------------------------------------------------------------------------------
-1.1. "Licensor" means oryvexofficial / Muvixo, the sole author, owner, and
-     exclusive copyright holder of BBBL and bbbl.ir.
-1.2. "Software" means all components of the BBBL ecosystem, including without
-     limitation: the BBBL Windows desktop application, Flutter/Dart source code,
-     C++/Win32 native overlay code, Cloudflare Workers and Durable Objects relay
-     scripts, website source code (bbbl.ir), HTML/CSS/JavaScript files, CI/CD
-     workflows, build scripts, compiled binaries, installers, UI/UX layouts,
-     graphics, icons, logos, banners, audio assets, documentation, and all
-     updates, patches, and derivatives thereof.
-1.3. "You" or "User" means any individual, organization, company, automated
-     system, or legal entity accessing or using any portion of the Software.
+"Licensor" means oryvexofficial / Muvixo, the sole author and copyright holder.
+"Software" means the BBBL desktop application, Cloudflare relay worker scripts,
+website source code (bbbl.ir), compiled binaries, installers, UI designs, icons,
+banners, sound effects, configurations, documentation, and all related files.
 
 --------------------------------------------------------------------------------
-2. EXCLUSIVE OWNERSHIP & INTELLECTUAL PROPERTY RIGHTS
+2. EXCLUSIVE OWNERSHIP & INTELLECTUAL PROPERTY
 --------------------------------------------------------------------------------
-2.1. The Software is strictly proprietary, closed-source, and confidential.
-     It is protected by international copyright laws, intellectual property
-     treaties (including the Berne Convention and WIPO Copyright Treaty), and
-     applicable trade secret laws.
-2.2. All right, title, ownership, and intellectual property rights in and to
-     the Software—including all source code, object code, architecture, visual
-     design, branding, trademarks, trade names ("BBBL", "bbbl.ir", "Muvixo",
-     "oryvexofficial"), and trade dress—remain exclusively with the Licensor.
-2.3. THIS IS NOT AN OPEN-SOURCE LICENSE. Nothing in this Agreement grants any
-     open-source rights, public domain dedication, implied license, estoppel,
-     or ownership interest of any kind.
+The Software is proprietary, confidential, and protected by international
+copyright laws, intellectual property treaties, and trade secret laws. All
+title, ownership rights, and intellectual property rights in and to the
+Software—including all code, architecture, visual assets, branding, trademarks,
+and trade dress—remain exclusively with the Licensor. This License grants NO
+ownership rights and NO open-source rights of any kind.
 
 --------------------------------------------------------------------------------
-3. LIMITED, REVOCABLE PERSONAL END-USER LICENSE
+3. LIMITED PERSONAL END-USER LICENSE
 --------------------------------------------------------------------------------
-3.1. Subject to strict and continuous compliance with all terms of this
-     License, Licensor grants You a strictly limited, non-exclusive,
-     non-transferable, non-sublicensable, revocable personal license solely to
-     download and execute official, unmodified compiled release installers of
-     BBBL obtained directly from https://bbbl.ir for personal, non-commercial
-     use on devices You own or control.
-3.2. No license or right of any kind is granted to view, copy, use, compile,
-     or distribute any source code, relay scripts, or internal project assets.
+Subject to strict compliance with this License, Licensor grants end users a
+limited, non-exclusive, non-transferable, non-sublicensable, revocable license
+solely to download and execute official compiled release binaries of BBBL from
+https://bbbl.ir for personal, non-commercial use. No license or right of any
+kind is granted to the source code.
 
 --------------------------------------------------------------------------------
-4. STRICT PROHIBITIONS (ABSOLUTE RESTRICTIONS)
+4. STRICT PROHIBITIONS
 --------------------------------------------------------------------------------
-Without prior, explicit, signed written authorization from the Licensor, You
-are STRICTLY PROHIBITED from doing, attempting, assisting, or enabling any
-third party to do any of the following:
+Without prior explicit written authorization signed by the Licensor, you are
+STRICTLY PROHIBITED from doing, attempting, or enabling any of the following:
 
-4.1. NO COPYING, CLONING, FORKING, OR REPRODUCTION
-     You may NOT copy, duplicate, clone, fork, mirror, archive, screenshot for
-     replication, or reproduce any part of the source code, scripts, styles,
-     layouts, binaries, or visual/audio assets.
+  4.1. NO COPYING OR REPRODUCTION
+       You may NOT copy, duplicate, mirror, clone, fork, archive, or reproduce
+       any portion of the source code, scripts, layouts, or assets.
 
-4.2. NO MODIFICATION OR DERIVATIVE WORKS
-     You may NOT modify, edit, adapt, translate, patch, tamper with, rebrand,
-     white-label, skin, or create any derivative work based upon the Software
-     or any component thereof.
+  4.2. NO MODIFICATION OR DERIVATIVE WORKS
+       You may NOT modify, adapt, translate, alter, patch, rebrand, white-label,
+       or create derivative works based on the Software or any part thereof.
 
-4.3. NO REDISTRIBUTION, PUBLISHING, OR HOSTING
-     You may NOT distribute, publish, upload, re-upload, host, mirror, share,
-     sell, resell, rent, lease, lend, sublicense, or otherwise make the
-     Software, its installers, its website files, or its source code available
-     to any third party, public or private repository, file-sharing service,
-     software catalog, or package registry.
+  4.3. NO REDISTRIBUTION OR PUBLISHING
+       You may NOT distribute, publish, upload, host, sell, resell, rent, lease,
+       sublicense, lend, or make the Software or its source code available to
+       any third party, public repository, file host, or package registry.
 
-4.4. NO REVERSE ENGINEERING OR DECOMPILATION
-     You may NOT reverse engineer, decompile, disassemble, decrypt, unpack,
-     extract embedded assets from, inspect private protocols of, or otherwise
-     attempt to derive the source code, algorithms, or internal structure of
-     any compiled binary, installer, or relay script.
+  4.4. NO REVERSE ENGINEERING
+       You may NOT reverse engineer, decompile, disassemble, decrypt, extract
+       assets from, or otherwise attempt to derive the source code, protocols,
+       or internal architecture of any compiled binary or relay script.
 
-4.5. NO COMMERCIAL EXPLOITATION
-     You may NOT use the Software, its source code, its UI/UX design, or its
-     branding for any commercial, business, enterprise, SaaS, monetized, or
-     revenue-generating purpose whatsoever.
+  4.5. NO AI / MACHINE LEARNING TRAINING OR SCRAPING
+       You may NOT scrape, crawl, index, or use any portion of the Software,
+       source code, text, or visual assets to train, fine-tune, or evaluate any
+       artificial intelligence, machine learning, or code-generation model.
 
-4.6. NO AI / MACHINE LEARNING TRAINING, SCRAPING, OR INDEXING
-     You may NOT scrape, crawl, harvest, index, or use any portion of the
-     Software, source code, text, website, or visual assets to train,
-     fine-tune, validate, benchmark, or evaluate any artificial intelligence,
-     machine learning, or automated code-generation model or dataset.
+  4.6. NO REMOVAL OF PROPRIETARY NOTICES
+       You may NOT remove, obscure, alter, or bypass any copyright notice,
+       trademark, branding, license header, or attribution within the Software.
 
-4.7. NO REMOVAL OR ALTERATION OF PROPRIETARY NOTICES
-     You may NOT remove, obscure, alter, bypass, or falsify any copyright
-     notice, license text, trademark, brand mark, watermark, or attribution
-     embedded in or displayed by the Software.
-
-4.8. NO UNAUTHORIZED BRANDING OR IMPERSONATION
-     You may NOT use the names "BBBL", "bbbl.ir", "oryvexofficial", "Muvixo",
-     or any confusingly similar name, logo, or visual identity to imply
-     endorsement, affiliation, or official release status.
+  4.7. NO COMMERCIAL EXPLOITATION
+       You may NOT use the Software, its code, or its branding for any
+       commercial purpose, SaaS offering, monetized product, or paid service.
 
 --------------------------------------------------------------------------------
-5. CONFIDENTIALITY OF PRIVATE REPOSITORY & TRADE SECRETS
+5. CONFIDENTIALITY OF PRIVATE REPOSITORY & SOURCE CODE
 --------------------------------------------------------------------------------
-The source code repository, private build pipelines, internal configurations,
-and non-public artifacts constitute confidential information and proprietary
-trade secrets of the Licensor. Any unauthorized access, retention, copying,
-leakage, or public disclosure of private repository contents is a severe
-material breach of this License and unlawful misappropriation of trade secrets.
+The BBBL source code repository is strictly private and confidential. Any
+unauthorized access to, possession of, sharing of, or disclosure of the private
+repository or non-public build artifacts constitutes a material breach of this
+License and unlawful misappropriation of trade secrets.
 
 --------------------------------------------------------------------------------
-6. AUTOMATIC TERMINATION & OBLIGATIONS UPON TERMINATION
+6. TERMINATION
 --------------------------------------------------------------------------------
-6.1. Licensor may revoke or terminate this License at any time at its sole
-     discretion.
-6.2. This License terminates automatically and immediately without notice if
-     You breach any provision hereof.
-6.3. Upon termination, all rights granted to You immediately cease, and You
-     must stop all use of the Software and permanently destroy all copies,
-     backups, and derivatives in Your possession or control.
+This License terminates automatically and immediately without notice if you
+violate any provision herein. Upon termination, you must immediately cease all
+use of the Software and permanently destroy all copies in your possession,
+custody, or control.
 
 --------------------------------------------------------------------------------
-7. EQUITABLE RELIEF, DMCA TAKEDOWNS & LEGAL REMEDIES
+7. INJUNCTIVE RELIEF, DMCA & DAMAGES
 --------------------------------------------------------------------------------
-You acknowledge and agree that any unauthorized copying, modification,
-distribution, reverse engineering, or disclosure of the Software will cause
-immediate and irreparable harm to the Licensor for which monetary damages alone
-are an inadequate remedy. Accordingly, Licensor reserves the right to pursue
-all available legal and equitable remedies, including without limitation:
-  - Immediate injunctive and equitable relief without bond;
-  - DMCA and international copyright takedown notices against hosting
-    providers, repositories, registrars, CDNs, and platforms;
-  - Recovery of actual damages, statutory damages, disgorgement of profits,
-    and reasonable attorneys' fees and enforcement costs to the fullest extent
-    permitted by law.
+You acknowledge that any unauthorized copying, distribution, rebranding, or
+disclosure of the Software causes irreparable harm to the Licensor for which
+monetary damages alone are insufficient. Licensor reserves the right to pursue
+immediate injunctive relief, DMCA takedown notices, statutory damages, actual
+damages, and full recovery of legal fees to the fullest extent permitted by law.
 
 --------------------------------------------------------------------------------
-8. DISCLAIMER OF WARRANTIES
+8. DISCLAIMER OF WARRANTY
 --------------------------------------------------------------------------------
-THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITH ALL FAULTS AND
-WITHOUT WARRANTY OF ANY KIND, WHETHER EXPRESS, IMPLIED, STATUTORY, OR
-OTHERWISE, INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT,
-ACCURACY, OR UNINTERRUPTED OPERATION.
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS, IMPLIED, OR STATUTORY, INCLUDING BUT NOT LIMITED TO WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
 
 --------------------------------------------------------------------------------
 9. LIMITATION OF LIABILITY
 --------------------------------------------------------------------------------
-TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
-LICENSOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
-CONSEQUENTIAL, OR PUNITIVE DAMAGES (INCLUDING LOSS OF DATA, PROFITS, BUSINESS,
-OR GOODWILL) ARISING OUT OF OR RELATED TO THIS LICENSE OR THE USE OR INABILITY
-TO USE THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR INABILITY TO USE THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-10. INDEMNIFICATION
+10. THIRD-PARTY COMPONENTS
 --------------------------------------------------------------------------------
-You agree to defend, indemnify, and hold harmless the Licensor from and against
-any claims, damages, liabilities, losses, and expenses (including legal fees)
-arising from Your breach of this License or unauthorized use of the Software.
+Bundled open-licensed font files (Inter, Vazirmatn, JetBrains Mono) remain
+subject to their respective SIL Open Font License 1.1 terms (see
+assets/fonts/OFL.txt). All other code, designs, and assets are strictly
+governed by this Proprietary License.
 
 --------------------------------------------------------------------------------
-11. THIRD-PARTY OPEN-LICENSED FONT COMPONENTS
+11. SEVERABILITY & ENTIRE AGREEMENT
 --------------------------------------------------------------------------------
-Bundled typeface files (Inter, Vazirmatn, and JetBrains Mono) located under
-assets/fonts/ and pages/assets/fonts/ remain governed solely by their
-respective SIL Open Font License 1.1 terms (see assets/fonts/OFL.txt). This
-carve-out applies exclusively to those font files and does NOT extend to any
-BBBL source code, scripts, binaries, icons, designs, or other assets.
+If any provision of this License is held unenforceable, the remaining
+provisions shall remain in full force and effect. This License constitutes the
+entire agreement between you and the Licensor regarding the Software.
 
 --------------------------------------------------------------------------------
-12. SEVERABILITY, WAIVER & ENTIRE AGREEMENT
+12. CONTACT & LICENSING INQUIRIES
 --------------------------------------------------------------------------------
-If any provision of this License is found unenforceable by a court of competent
-jurisdiction, that provision shall be enforced to the maximum extent permitted
-and all remaining provisions shall remain in full force and effect. Failure by
-Licensor to enforce any right does not constitute a waiver. This document
-constitutes the entire agreement regarding the Software.
-
---------------------------------------------------------------------------------
-13. CONTACT & WRITTEN PERMISSION
---------------------------------------------------------------------------------
-All requests for written authorization, commercial licensing, or copyright
-inquiries must be directed to:
-
-  Licensor : oryvexofficial / Muvixo
-  Website  : https://bbbl.ir
-  Email    : oryvex_official@proton.me
-
-================================================================================
-         © 2026 oryvexofficial / Muvixo (bbbl.ir). ALL RIGHTS RESERVED.
+Official Website: https://bbbl.ir
+Copyright Holder: oryvexofficial / Muvixo
+Email:            oryvex_official@proton.me
 ================================================================================

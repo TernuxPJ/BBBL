@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  // Zero stale cache: clear any old CacheStorage & unregister Service Workers
+  // Clear any stale browser/SW caches on bbbl.ir
   if ('caches' in window) {
     caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
   }
@@ -9,9 +9,9 @@
     navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
   }
 
-  const FALLBACK_VERSION = 'v1.0.4';
-  const RELEASE_MANIFEST_URL = `./release.json?v=${Date.now()}`;
-  const DEFAULT_DOWNLOAD_URL = './downloads/BBBL-Setup-x64.exe';
+  const FALLBACK_VERSION = 'v1.0.8';
+  const RELEASE_MANIFEST = './release.json';
+  const RELEASES_URL = '#download';
 
   const i18n = {
     en: {
@@ -25,7 +25,7 @@
       hero_sub: 'Fast monochrome desktop chat with voice messages, Apple emojis, live game presence, Telegram-style proxy support, and a 1-click private relay you own completely.',
       hero_dl: 'Download for Windows',
       hero_releases: 'All Releases',
-      hero_free: '100% Free · Official Windows Release',
+      hero_free: '100% Free · Official Windows x64 Build',
       hero_changelog: 'Release Notes',
       tab_chat: 'Chat',
       tab_proxy: 'Proxy',
@@ -60,7 +60,7 @@
       setup_title: 'Live in under 60 seconds',
       setup_desc: 'No accounts, no phone numbers, and no command-line setup required.',
       s1_t: 'Install BBBL',
-      s1_d: 'Download the Windows x64 installer directly from bbbl.ir and launch BBBL. Offline English & Persian fonts are built right in.',
+      s1_d: 'Download the Windows x64 installer and launch BBBL. Offline English & Persian fonts are built right in.',
       s2_t: 'Deploy Your Relay',
       s2_d: 'Open Settings → Cloudflare Relay, paste an "Edit Cloudflare Workers" API token, and click Deploy Relay Now. Update anytime with 1 click.',
       s3_t: 'Share Your Room Code',
@@ -109,7 +109,7 @@
       hero_sub: 'پیام‌رسان دسکتاپ سریع و مونوکروم با ویس‌مسیج، اموجی‌های اپل، نمایش زنده بازی‌ها، پروکسی تلگرامی (SOCKS5 / HTTP / MTProto) و راه‌اندازی سرور شخصی با یک کلیک.',
       hero_dl: 'دانلود نسخه ویندوز',
       hero_releases: 'همه نسخه‌ها',
-      hero_free: '۱۰۰٪ رایگان · نسخه رسمی ویندوز',
+      hero_free: '۱۰۰٪ رایگان · دانلود مستقیم از ریلیز گیت‌هاب',
       hero_changelog: 'تغییرات نسخه',
       tab_chat: 'چت زنده',
       tab_proxy: 'پروکسی',
@@ -144,7 +144,7 @@
       setup_title: 'کمتر از ۶۰ ثانیه آماده استفاده',
       setup_desc: 'بدون نیاز به شماره موبایل، ثبت‌نام یا اجرای دستورهای پیچیده.',
       s1_t: 'نصب BBBL',
-      s1_d: 'نصاب ۶۴ بیتی ویندوز را مستقیم از bbbl.ir دانلود و اجرا کنید. فونت‌های فارسی و انگلیسی به‌صورت آفلاین داخل برنامه هستند.',
+      s1_d: 'نصاب ۶۴ بیتی ویندوز را از ریلیز گیت‌هاب دانلود و اجرا کنید. فونت‌های فارسی و انگلیسی به‌صورت آفلاین داخل برنامه هستند.',
       s2_t: 'دیپلوی سرور شخصی',
       s2_d: 'در بخش Settings ← Cloudflare Relay توکن API را وارد کنید و روی Deploy Relay Now بزنید.',
       s3_t: 'اشتراک‌گذاری کد اتاق',
@@ -193,7 +193,7 @@
     partnerTyping: false,
     release: {
       tag: FALLBACK_VERSION,
-      url: DEFAULT_DOWNLOAD_URL,
+      url: RELEASES_URL,
       assetName: 'Setup-x64.exe',
       body: '• Pure Monochrome Black & White desktop UI\n• Full Apple Emojis in chat, reactions & picker\n• Voice messages (record & inline playback)\n• Telegram-style SOCKS5 / HTTP / MTProto proxy support\n• Smooth bottom-anchored chat scrolling\n• 1-Click Cloudflare Relay Deploy & Redeploy',
     },
@@ -251,24 +251,41 @@
   }
 
   function switchLanguage(nextLang) {
-    if (nextLang === state.lang) return;
-    state.lang = nextLang;
-    localStorage.setItem('bbbl_lang', nextLang);
+    if (!nextLang || nextLang === state.lang) return;
+    const loader = $('lang-loader');
+    if (loader) loader.classList.add('active');
+    document.body.classList.add('lang-switching');
 
-    // Smooth View Transition API (Chrome/Edge) with silky CSS blur-fade fallback
-    if (typeof document.startViewTransition === 'function' &&
-        !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.startViewTransition(() => {
-        applyTranslations();
+    const run = () => {
+      state.lang = nextLang;
+      try { localStorage.setItem('bbbl_lang', nextLang); } catch (_) {}
+      applyTranslations();
+      renderChat();
+      renderProxies();
+      applyReleaseInfo();
+    };
+
+    const finish = () => {
+      requestAnimationFrame(() => {
+        document.body.classList.remove('lang-switching');
+        if (loader) setTimeout(() => loader.classList.remove('active'), 180);
       });
+    };
+
+    if (document.startViewTransition) {
+      try {
+        const vt = document.startViewTransition(run);
+        vt.finished.finally(finish);
+      } catch (_) {
+        run();
+        finish();
+      }
     } else {
-      document.body.classList.add('lang-fading');
       setTimeout(() => {
-        applyTranslations();
-        requestAnimationFrame(() => document.body.classList.remove('lang-fading'));
-      }, 170);
+        run();
+        finish();
+      }, 90);
     }
-    showToast(i18n[nextLang].toast_lang);
   }
 
   function renderChat() {
@@ -414,52 +431,143 @@
     });
   }
 
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatInlineMd(text) {
+    let s = escapeHtml(text);
+    // Strip any markdown links pointing to GitHub or bare github.com URLs
+    s = s.replace(/\[([^\]]+)\]\(https?:\/\/github\.com[^)]*\)/gi, '$1');
+    s = s.replace(/https?:\/\/github\.com\S*/gi, '');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/`([^`]+)`/g, '<code class="rn-inline-code">$1</code>');
+    return s.trim();
+  }
+
+  function renderReleaseNotes(raw) {
+    const container = $('modal-body');
+    if (!container) return;
+    const cleaned = String(raw || '')
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .filter((line) => !/full\s+changelog/i.test(line) && !/github\.com\//i.test(line))
+      .join('\n')
+      .trim();
+
+    if (!cleaned) {
+      container.innerHTML = '<p class="rn-p">Official Windows x64 release.</p>';
+      return;
+    }
+
+    const blocks = [];
+    const lines = cleaned.split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i].trim();
+      if (!line) { i++; continue; }
+
+      // Fenced code block (e.g. SHA-256)
+      if (line.startsWith('```')) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++; // skip closing fence
+        const codeText = codeLines.join('\n').trim();
+        if (codeText) {
+          const safeCode = escapeHtml(codeText);
+          const copyLbl = state.lang === 'fa' ? 'کپی' : 'Copy';
+          blocks.push(
+            `<div class="rn-code-wrap"><button type="button" class="rn-copy-btn" data-copy="${safeCode}">${copyLbl}</button><pre>${safeCode}</pre></div>`
+          );
+        }
+        continue;
+      }
+
+      // Headings
+      if (line.startsWith('### ')) {
+        blocks.push(`<h4 class="rn-h3">${formatInlineMd(line.slice(4))}</h4>`);
+        i++;
+        continue;
+      }
+      if (line.startsWith('## ')) {
+        blocks.push(`<h3 class="rn-h2">${formatInlineMd(line.slice(3))}</h3>`);
+        i++;
+        continue;
+      }
+
+      // Bullet lists
+      if (/^[-*•]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+          const itemTxt = formatInlineMd(lines[i].trim().replace(/^[-*•]\s+/, ''));
+          if (itemTxt) items.push(`<li>${itemTxt}</li>`);
+          i++;
+        }
+        if (items.length) blocks.push(`<ul class="rn-list">${items.join('')}</ul>`);
+        continue;
+      }
+
+      // Plain paragraph
+      const pTxt = formatInlineMd(line);
+      if (pTxt) blocks.push(`<p class="rn-p">${pTxt}</p>`);
+      i++;
+    }
+
+    container.innerHTML = blocks.join('');
+    container.querySelectorAll('.rn-copy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-copy') || '';
+        navigator.clipboard?.writeText(val).then(() => {
+          btn.textContent = state.lang === 'fa' ? 'کپی شد' : 'Copied';
+          setTimeout(() => { btn.textContent = state.lang === 'fa' ? 'کپی' : 'Copy'; }, 1600);
+        }).catch(() => {});
+      });
+    });
+  }
+
   function applyReleaseInfo() {
     const { tag, url, assetName, body } = state.release;
-    const navVer = $('nav-version');
-    if (navVer) navVer.textContent = tag;
-    const relMeta = $('release-meta');
-    if (relMeta) relMeta.textContent = `${tag} · ${assetName}`;
+    if ($('nav-version')) $('nav-version').textContent = tag;
+    if ($('release-meta')) $('release-meta').textContent = `${tag} · ${assetName}`;
     ['nav-download', 'hero-download', 'bottom-download'].forEach((id) => {
       const el = $(id);
-      if (el) {
-        const sep = url.includes('?') ? '&' : '?';
-        el.href = `${url}${sep}v=${encodeURIComponent(tag)}`;
-        el.setAttribute('download', '');
-      }
+      if (el) el.href = url;
     });
-    const modalTitle = $('modal-title');
-    if (modalTitle) modalTitle.textContent = `BBBL ${tag}`;
-    const modalBody = $('modal-body');
-    if (modalBody) modalBody.textContent = body;
+    if ($('modal-title')) $('modal-title').textContent = `BBBL ${tag}`;
+    renderReleaseNotes(body);
   }
 
   async function fetchLatestRelease() {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      const res = await fetch(`./release.json?v=${Date.now()}`, {
+      const res = await fetch(`${RELEASE_MANIFEST}?v=${Date.now()}`, {
         cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          Pragma: 'no-cache',
-        },
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', Pragma: 'no-cache' },
         signal: ctrl.signal,
       });
       if (!res.ok) return;
       const data = await res.json();
       const tag = data.tag || FALLBACK_VERSION;
       const sizeMb = data.size ? `${(data.size / (1024 * 1024)).toFixed(1)} MB` : '';
-      const rawName = data.assetName || 'BBBL-Setup-x64.exe';
+      const name = data.assetName || 'Setup-x64.exe';
       state.release = {
         tag,
-        url: data.url || DEFAULT_DOWNLOAD_URL,
-        assetName: sizeMb ? `${rawName} (${sizeMb})` : rawName,
+        url: data.downloadUrl || RELEASES_URL,
+        assetName: sizeMb ? `${name} (${sizeMb})` : name,
         body: (data.body || '').trim() || state.release.body,
       };
       applyReleaseInfo();
     } catch (_) {
-      // Keep clean built-in fallback
+      // Keep fallback cleanly
     } finally {
       clearTimeout(timer);
     }
@@ -545,7 +653,8 @@
 
     // Modal controls
     const modal = $('changelog-modal');
-    $('open-changelog').addEventListener('click', () => modal.classList.add('open'));
+    $('open-changelog')?.addEventListener('click', () => modal.classList.add('open'));
+    $('hero-notes-btn')?.addEventListener('click', () => modal.classList.add('open'));
     $('close-changelog').addEventListener('click', () => modal.classList.remove('open'));
     modal.addEventListener('click', (e) => {
       if (e.target === modal) modal.classList.remove('open');
@@ -568,6 +677,23 @@
     );
     document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
   }
+
+  // Dismiss initial preloader once bundled fonts are ready
+  (function hideLoaderWhenReady() {
+    const loader = $('page-loader');
+    if (!loader) return;
+    let done = false;
+    const dismiss = () => {
+      if (done) return;
+      done = true;
+      loader.classList.add('hidden');
+      setTimeout(() => loader.remove(), 420);
+    };
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => setTimeout(dismiss, 120)).catch(dismiss);
+    }
+    setTimeout(dismiss, 850);
+  })();
 
   // Boot
   applyTranslations();

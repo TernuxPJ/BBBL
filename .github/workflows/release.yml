@@ -209,14 +209,14 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: "BBBL ${{ steps.version.outputs.tag }}"
-          generate_release_notes: true
+          generate_release_notes: false
           body: |
             ## BBBL ${{ steps.version.outputs.tag }} — Windows x64 Installer
 
-            - **100% Pure Flutter (Dart)** desktop client (`BBBL.exe`) packaged with **Inno Setup**
-            - **Cloudflare Durable Objects (SQLite + WebSocket Hibernation)** real-time relay with strict 2-person room enforcement
-            - **Offline-first bundled typography** (`Inter`, `Vazirmatn`, `JetBrainsMono`) & local SVG icon set
-            - **Native Windows Win32 Game Detector** (70+ PC games, launcher exclusions) & **Microphone Finder / EN+FA Speech-to-Text**
+            - **Pure Monochrome Desktop Client** (`BBBL.exe`) with clean Inno Setup installer
+            - **Private 2-Person Real-Time Relay** with instant messaging, typing indicators & voice notes
+            - **Offline English & Persian Fonts** (`Inter`, `Vazirmatn`, `JetBrainsMono`) & full Apple Emojis
+            - **Built-in Proxy Support** (SOCKS5 / HTTP / MTProto) & live PC game activity status
 
             ### SHA-256 Verification
             ```text

@@ -33,74 +33,59 @@ jobs:
       - name: Bundle Apple Emoji PNG set for bbbl.ir
         run: python3 scripts/fetch_apple_emojis.py || echo "Apple emoji fetch skipped"
 
-      - name: Sync latest official Windows installer into pages/downloads/ (private-repo safe)
+      - name: Generate live pages/release.json & auto-stamp ?v= cache-buster
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          REPO: ${{ github.repository }}
         run: |
           python3 - << 'PY'
-          import json, os, shutil, urllib.request
+          import json, os, re, time, urllib.request
 
-          repo = os.environ["GITHUB_REPOSITORY"]
-          token = os.environ["GH_TOKEN"]
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "BBBL-Pages-Builder",
-          }
+          ver = f"{os.environ.get('GITHUB_SHA', 'live')[:8]}-{int(time.time())}"
 
-          try:
-              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest", headers=headers)
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  rel = json.loads(resp.read().decode("utf-8"))
-          except Exception as e:
-              print("No published release found yet; keeping default pages/release.json:", e)
-              raise SystemExit(0)
-
-          tag = rel.get("tag_name") or "v1.0.4"
-          body = (rel.get("body") or "").strip()
-          exe = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".exe")), None)
-
-          os.makedirs("pages/downloads", exist_ok=True)
-          manifest = {
-              "tag": tag,
-              "assetName": exe["name"] if exe else "BBBL-Setup-x64.exe",
-              "size": exe.get("size", 0) if exe else 0,
-              "url": f"./downloads/{exe['name']}" if exe else "./downloads/BBBL-Setup-x64.exe",
-              "body": body or f"BBBL {tag} Official Windows Release",
-          }
-
-          if exe:
-              dl_headers = dict(headers)
-              dl_headers["Accept"] = "application/octet-stream"
-              dl_req = urllib.request.Request(exe["url"], headers=dl_headers)
-              dst = os.path.join("pages", "downloads", exe["name"])
-              with urllib.request.urlopen(dl_req, timeout=180) as r, open(dst, "wb") as out:
-                  out.write(r.read())
-              alias = os.path.join("pages", "downloads", "BBBL-Setup-x64.exe")
-              if dst != alias:
-                  shutil.copy2(dst, alias)
-              print(f"Bundled {exe['name']} ({exe.get('size', 0)} bytes) into pages/downloads/")
-
-          with open("pages/release.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=2, ensure_ascii=False)
-              f.write("\n")
-          print("Updated pages/release.json for", tag)
-          PY
-
-      - name: Auto-stamp ?v= cache-buster on all site assets (zero stale cache)
-        run: |
-          python3 - << 'PY'
-          import os, re, time
-          ver = f"{os.environ.get('GITHUB_SHA', 'local')[:8]}-{int(time.time())}"
+          # 1. Auto-stamp ?v= on all static assets in pages/index.html
           idx = "pages/index.html"
           html = open(idx, "r", encoding="utf-8").read()
           html = re.sub(r'href="(?:\./)?styles\.css(?:\?[^"]*)?"', f'href="./styles.css?v={ver}"', html)
           html = re.sub(r'src="(?:\./)?app\.js(?:\?[^"]*)?"', f'src="./app.js?v={ver}"', html)
           html = re.sub(r'href="(?:\./)?favicon\.ico(?:\?[^"]*)?"', f'href="./favicon.ico?v={ver}"', html)
+          html = re.sub(r'href="(\./assets/fonts/[^"?]+\.ttf)(?:\?[^"]*)?"', rf'href="\1?v={ver}"', html)
           open(idx, "w", encoding="utf-8").write(html)
-          print("Stamped auto ?v= version:", ver)
+          print("Stamped auto ?v=:", ver)
+
+          # 2. Fetch latest release metadata into pages/release.json (strips all github.com links from body)
+          token = os.environ.get("GH_TOKEN", "")
+          repo = os.environ.get("REPO", "")
+          if token and repo:
+              try:
+                  req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/releases/latest",
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "User-Agent": "BBBL-Pages-Builder",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      data = json.loads(resp.read().decode("utf-8"))
+                  exe = next((a for a in data.get("assets", []) if str(a.get("name", "")).lower().endswith(".exe")), None)
+                  raw_body = str(data.get("body") or "")
+                  clean_lines = [
+                      ln for ln in raw_body.splitlines()
+                      if "full changelog" not in ln.lower() and "github.com/" not in ln.lower()
+                  ]
+                  manifest = {
+                      "tag": data.get("tag_name") or "v1.0.8",
+                      "assetName": exe["name"] if exe else "Setup-x64.exe",
+                      "size": exe.get("size", 0) if exe else 0,
+                      "downloadUrl": exe["browser_download_url"] if exe else "#download",
+                      "body": "\n".join(clean_lines).strip(),
+                      "updatedAt": int(time.time()),
+                  }
+                  open("pages/release.json", "w", encoding="utf-8").write(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+                  print("Generated pages/release.json for", manifest["tag"])
+              except Exception as e:
+                  print("Release manifest fetch skipped:", e)
           PY
 
       - name: Verify pages/ CNAME & assets
@@ -108,7 +93,6 @@ jobs:
           test -f pages/index.html
           test -f pages/styles.css
           test -f pages/app.js
-          test -f pages/release.json
           test -f pages/CNAME
           grep -qx "bbbl.ir" pages/CNAME
 
