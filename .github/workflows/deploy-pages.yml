@@ -68,6 +68,8 @@ jobs:
                   )
                   with urllib.request.urlopen(req, timeout=20) as resp:
                       data = json.loads(resp.read().decode("utf-8"))
+                  if data.get("draft") or data.get("prerelease"):
+                      raise ValueError("Skipping draft/prerelease")
                   exe = next((a for a in data.get("assets", []) if str(a.get("name", "")).lower().endswith(".exe")), None)
                   raw_body = str(data.get("body") or "")
                   clean_lines = [
