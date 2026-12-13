@@ -23,6 +23,16 @@ class CfCleanIpResult {
   String get address => '$ip:$port';
 }
 
+class CfIpProbeOutcome {
+  const CfIpProbeOutcome({
+    this.result,
+    this.errorDetail = 'blocked / TLS failed',
+  });
+
+  final CfCleanIpResult? result;
+  final String errorDetail;
+}
+
 class CfScanProgress {
   const CfScanProgress({
     required this.tested,
@@ -270,31 +280,68 @@ class CfIpScannerService {
     int timeoutMs = 2000,
     int maxLatencyMs = 1000,
   }) async {
-    final addr = InternetAddress.tryParse(ip);
-    if (addr == null) return null;
+    final outcome = await probeSingleIpDetailed(
+      ip: ip,
+      port: port,
+      sniHost: sniHost,
+      isBbblRelayHost: isBbblRelayHost,
+      timeoutMs: timeoutMs,
+      maxLatencyMs: maxLatencyMs,
+    );
+    return outcome.result;
+  }
 
-    final timeout = Duration(milliseconds: timeoutMs.clamp(500, 6000));
+  /// Detailed 3-stage probe (TCP -> TLS SNI -> HTTP) using high-level
+  /// [Socket] + [SecureSocket] so writes flush reliably on Windows.
+  static Future<CfIpProbeOutcome> probeSingleIpDetailed({
+    required String ip,
+    required int port,
+    required String sniHost,
+    required bool isBbblRelayHost,
+    int timeoutMs = 2500,
+    int maxLatencyMs = 1500,
+  }) async {
+    final addr = InternetAddress.tryParse(ip);
+    if (addr == null) {
+      return const CfIpProbeOutcome(errorDetail: 'invalid IP');
+    }
+
+    final clampedTimeout = timeoutMs.clamp(600, 7000);
     final totalSw = Stopwatch()..start();
-    RawSocket? rawSocket;
-    RawSecureSocket? secureSocket;
+    Socket? tcpSocket;
+    SecureSocket? secureSocket;
 
     try {
-      rawSocket = await RawSocket.connect(addr, port, timeout: timeout)
-          .timeout(timeout);
+      // Stage 1: TCP connect
+      try {
+        tcpSocket = await Socket.connect(
+          addr,
+          port,
+          timeout: Duration(milliseconds: clampedTimeout),
+        ).timeout(Duration(milliseconds: clampedTimeout));
+        tcpSocket.setOption(SocketOption.tcpNoDelay, true);
+      } catch (_) {
+        return const CfIpProbeOutcome(errorDetail: 'unreachable / TCP timeout');
+      }
+
       final tcpMs = totalSw.elapsedMilliseconds.clamp(1, 9999);
+      final remainingAfterTcp = clampedTimeout - tcpMs;
+      if (remainingAfterTcp <= 150) {
+        return const CfIpProbeOutcome(errorDetail: 'timed out after TCP');
+      }
 
-      // Stage 2: Real TLS handshake with target SNI.
-      // DPI resets or blackholes fail right here.
-      final remainingAfterTcp = timeoutMs - tcpMs;
-      if (remainingAfterTcp <= 150) return null;
+      // Stage 2: TLS handshake with target SNI
+      try {
+        secureSocket = await SecureSocket.secure(
+          tcpSocket,
+          host: sniHost,
+        ).timeout(Duration(milliseconds: remainingAfterTcp));
+        tcpSocket = null; // Owned by secureSocket now.
+      } catch (_) {
+        return const CfIpProbeOutcome(errorDetail: 'blocked / TLS failed');
+      }
 
-      secureSocket = await RawSecureSocket.secure(
-        rawSocket,
-        host: sniHost,
-      ).timeout(Duration(milliseconds: remainingAfterTcp));
-      rawSocket = null; // Owned by secureSocket now.
-
-      // Stage 3: Real HTTP probe over the TLS tunnel.
+      // Stage 3: HTTP probe over the TLS tunnel
       final probePath = isBbblRelayHost ? '/health' : '/cdn-cgi/trace';
       final req = 'GET $probePath HTTP/1.1\r\n'
           'Host: $sniHost\r\n'
@@ -302,51 +349,48 @@ class CfIpScannerService {
           'Accept: */*\r\n'
           'Connection: close\r\n'
           '\r\n';
-      final reqBytes = utf8.encode(req);
-      var written = 0;
-      while (written < reqBytes.length) {
-        final w = secureSocket.write(reqBytes, written, reqBytes.length - written);
-        if (w > 0) {
-          written += w;
-        } else {
-          await Future<void>.delayed(const Duration(milliseconds: 4));
-        }
-      }
+      secureSocket.add(utf8.encode(req));
+      await secureSocket.flush().timeout(
+            Duration(milliseconds: max(300, clampedTimeout - totalSw.elapsedMilliseconds)),
+          );
 
       final responseText = await _readProbeResponse(
         secureSocket,
-        Duration(milliseconds: max(300, timeoutMs - totalSw.elapsedMilliseconds)),
+        Duration(milliseconds: max(400, clampedTimeout - totalSw.elapsedMilliseconds)),
         isBbblRelayHost: isBbblRelayHost,
       );
       totalSw.stop();
 
       if (responseText.isEmpty || !responseText.startsWith('HTTP/')) {
-        return null;
+        return const CfIpProbeOutcome(errorDetail: 'no HTTP response');
       }
 
       final latencyMs = totalSw.elapsedMilliseconds.clamp(1, 9999);
-      if (latencyMs > maxLatencyMs) return null;
+      if (latencyMs > maxLatencyMs) {
+        return CfIpProbeOutcome(errorDetail: 'slow (${latencyMs}ms)');
+      }
 
       final statusMatch =
           RegExp(r'^HTTP/\d\.\d\s+(\d{3})').firstMatch(responseText);
       final statusCode =
           statusMatch != null ? int.tryParse(statusMatch.group(1)!) ?? 0 : 0;
-      // Strictly require HTTP 200 so HTTP 403 / Error 1003 / captive portals are never accepted.
-      if (statusCode != 200) return null;
+      if (statusCode != 200) {
+        return CfIpProbeOutcome(errorDetail: 'HTTP $statusCode');
+      }
+
       final lowerResp = responseText.toLowerCase();
       if (isBbblRelayHost &&
           !responseText.contains('"ok"') &&
           !responseText.contains('bbbl-relay') &&
           !lowerResp.contains('cf-ray:')) {
-        return null;
+        return const CfIpProbeOutcome(errorDetail: 'invalid relay response');
       }
       if (!isBbblRelayHost &&
           !responseText.contains('colo=') &&
           !lowerResp.contains('cf-ray:')) {
-        return null;
+        return const CfIpProbeOutcome(errorDetail: 'invalid CF response');
       }
 
-      // Extract Cloudflare datacenter colo from `cf-ray: ...-FRA` header or `colo=FRA` body.
       var colo = '';
       final rayMatch = RegExp(
         r'cf-ray\s*:\s*[0-9a-fA-F]+-([A-Z]{3})',
@@ -361,34 +405,37 @@ class CfIpScannerService {
         }
       }
 
-      return CfCleanIpResult(
-        ip: ip,
-        port: port,
-        latencyMs: latencyMs,
-        tcpMs: tcpMs,
-        colo: colo,
-        httpStatus: statusCode,
+      return CfIpProbeOutcome(
+        result: CfCleanIpResult(
+          ip: ip,
+          port: port,
+          latencyMs: latencyMs,
+          tcpMs: tcpMs,
+          colo: colo,
+          httpStatus: statusCode,
+        ),
+        errorDetail: '',
       );
     } catch (_) {
-      return null;
+      return const CfIpProbeOutcome(errorDetail: 'blocked / TLS failed');
     } finally {
       try {
-        secureSocket?.close();
+        secureSocket?.destroy();
       } catch (_) {}
       try {
-        rawSocket?.close();
+        tcpSocket?.destroy();
       } catch (_) {}
     }
   }
 
   static Future<String> _readProbeResponse(
-    RawSecureSocket socket,
+    SecureSocket socket,
     Duration timeout, {
     required bool isBbblRelayHost,
   }) async {
     final completer = Completer<String>();
     final buf = <int>[];
-    StreamSubscription<RawSocketEvent>? sub;
+    StreamSubscription<List<int>>? sub;
 
     void finish() {
       if (!completer.isCompleted) {
@@ -397,34 +444,24 @@ class CfIpScannerService {
     }
 
     sub = socket.listen(
-      (event) {
-        if (event == RawSocketEvent.read) {
-          while (true) {
-            final chunk = socket.read();
-            if (chunk == null || chunk.isEmpty) break;
-            buf.addAll(chunk);
-            if (buf.length >= 2048) {
-              finish();
-              break;
-            }
-          }
-          // Only finish early once headers AND expected body marker have arrived.
-          if (!completer.isCompleted && buf.length >= 120) {
-            final text = latin1.decode(buf);
-            final headerEnd = text.indexOf('\r\n\r\n');
-            if (headerEnd != -1) {
-              final body = text.substring(headerEnd + 4);
-              final hasExpectedBody = isBbblRelayHost
-                  ? (body.contains('"ok"') || body.contains('bbbl-relay'))
-                  : body.contains('colo=');
-              if (hasExpectedBody) {
-                finish();
-              }
-            }
-          }
-        } else if (event == RawSocketEvent.readClosed ||
-            event == RawSocketEvent.closed) {
+      (chunk) {
+        buf.addAll(chunk);
+        if (buf.length >= 2048) {
           finish();
+          return;
+        }
+        if (!completer.isCompleted && buf.length >= 80) {
+          final text = latin1.decode(buf);
+          final headerEnd = text.indexOf('\r\n\r\n');
+          if (headerEnd != -1) {
+            final body = text.substring(headerEnd + 4);
+            final hasExpectedBody = isBbblRelayHost
+                ? (body.contains('"ok"') || body.contains('bbbl-relay'))
+                : body.contains('colo=');
+            if (hasExpectedBody) {
+              finish();
+            }
+          }
         }
       },
       onError: (_) => finish(),

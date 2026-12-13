@@ -293,18 +293,19 @@ class ProxyService {
       try {
         final hasRelay = (relayUrl ?? '').trim().isNotEmpty;
         final sniHost = CfIpScannerService.resolveTargetHost(relayUrl);
-        final res = await CfIpScannerService.probeSingleIp(
+        final outcome = await CfIpScannerService.probeSingleIpDetailed(
           ip: host,
           port: proxy.port,
           sniHost: sniHost,
           isBbblRelayHost: hasRelay,
-          timeoutMs: 4500,
-          maxLatencyMs: 4500,
+          timeoutMs: 5000,
+          maxLatencyMs: 5000,
         ).timeout(const Duration(seconds: 6));
+        final res = outcome.result;
         if (res == null) {
-          return const ProxyCheckResult(
+          return ProxyCheckResult(
             online: false,
-            detail: 'blocked / TLS failed',
+            detail: outcome.errorDetail,
           );
         }
         final detail = res.colo.isNotEmpty ? 'clean · ${res.colo}' : 'clean';
