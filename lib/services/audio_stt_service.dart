@@ -311,7 +311,7 @@ class AudioSttService {
           _statusDetail = 'Microphone access blocked or busy. Check Windows Mic Privacy.';
         } else {
           _setHealth(MicHealthState.error);
-          _statusDetail = 'Could not open microphone (Win32 code $openRes).';
+          _statusDetail = 'Could not open microphone (error $openRes).';
         }
         return false;
       }

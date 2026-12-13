@@ -201,7 +201,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
       builder: (ctx) => AlertDialog(
         title: const Text('Clear Room History?'),
         content: const Text(
-          'This permanently deletes all messages and photos stored in this room\'s Cloudflare SQLite Durable Object and runs VACUUM to reclaim storage space.',
+          'This permanently deletes all messages and media stored in this room and frees up storage space.',
           style: TextStyle(fontSize: 13, color: BbblColors.textSecondary, height: 1.5),
         ),
         actions: [
@@ -261,7 +261,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                 Tab(text: 'Profile & Room'),
                 Tab(text: 'Cloudflare Relay'),
                 Tab(text: 'Audio & Voice'),
-                Tab(text: 'SQLite Storage'),
+                Tab(text: 'Storage'),
               ],
             ),
             Expanded(
@@ -281,7 +281,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
               child: Row(
                 children: [
                   Text(
-                    'BBBL v${BbblVersion.version} • Pure Flutter Desktop',
+                    'BBBL v${BbblVersion.version}',
                     style: BbblTheme.monoStyle(fontSize: 11, color: BbblColors.textMuted),
                   ),
                   const Spacer(),
@@ -495,14 +495,14 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                   BbblIcon('cloud', size: 17, color: BbblColors.accentCyan),
                   SizedBox(width: 8),
                   Text(
-                    '1-Click In-App Cloudflare SQLite Deployer',
+                    '1-Click Relay Deployer',
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               const Text(
-                'Paste a Cloudflare API Token ("Edit Cloudflare Workers" template). BBBL auto-detects your Account ID & workers.dev subdomain, uploads the SQLite Durable Object Worker, and auto-fills your live wss:// URL. Token is never saved to disk.',
+                'Paste a Cloudflare API Token ("Edit Cloudflare Workers" template). BBBL automatically sets up your private relay and fills in your live connection URL.',
                 style: TextStyle(fontSize: 11.5, color: BbblColors.textSecondary, height: 1.45),
               ),
               const SizedBox(height: 12),
@@ -571,7 +571,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
                             child: CircularProgressIndicator(strokeWidth: 2, color: BbblColors.bg),
                           )
                         : const BbblIcon('cloud', size: 15, color: BbblColors.bg),
-                    label: Text(_deploying ? 'Deploying SQLite Worker...' : 'Deploy Relay Now'),
+                    label: Text(_deploying ? 'Deploying Relay...' : 'Deploy Relay Now'),
                   ),
                   OutlinedButton.icon(
                     onPressed: _deploying ? null : () => _runCloudflareDeploy(isRedeploy: true),
@@ -777,7 +777,7 @@ class _SettingsModalState extends State<SettingsModal> with SingleTickerProvider
             border: Border.all(color: BbblColors.borderSubtle),
           ),
           child: const Text(
-            'BBBL stores messages, compressed photos, presence, and schedules inside a dedicated Cloudflare Durable Object SQLite database per room with WebSocket Hibernation enabled. The free tier includes 5 GB of SQLite storage.',
+            'Messages, photos, voice notes, and shared plans are stored privately in your room\'s cloud storage (5 GB free quota).',
             style: TextStyle(fontSize: 12, color: BbblColors.textSecondary, height: 1.5),
           ),
         ),

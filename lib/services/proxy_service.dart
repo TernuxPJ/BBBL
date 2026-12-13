@@ -44,7 +44,7 @@ class ProxyService {
     if (settings.mode == ProxyMode.system) return 'System Proxy';
     final active = settings.activeProxy;
     if (active == null) return 'Direct (no custom proxy selected)';
-    return '${active.typeLabel} ${active.address}';
+    return '${active.type.label} ${active.address}';
   }
 
   /// Opens a `dart:io` [WebSocket] using the configured [ProxySettings].
@@ -535,7 +535,7 @@ class ProxyService {
       return ProxyHttpResponse(
         statusCode: statusCode,
         body: utf8.decode(bodyBytes, allowMalformed: true),
-        routeLabel: '${proxy.typeLabel} ${proxy.address}',
+        routeLabel: '${proxy.type.label} ${proxy.address}',
       );
     } finally {
       try {

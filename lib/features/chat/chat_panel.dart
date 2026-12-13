@@ -1265,7 +1265,7 @@ class _ChatPanelState extends State<ChatPanel> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Deploy a free Cloudflare SQLite Durable Object relay in 1 click inside Settings, or configure a SOCKS5/HTTP proxy if WSS is restricted.',
+              'Set up your free private relay in 1 click inside Settings, or configure a proxy if direct connection is restricted.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12.5, color: BbblColors.textSecondary, height: 1.5),
             ),

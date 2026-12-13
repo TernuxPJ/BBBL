@@ -50,7 +50,7 @@ class StorageMeterCard extends StatelessWidget {
                   const BbblIcon('database', size: 13, color: BbblColors.accentCyan),
                   const SizedBox(width: 6),
                   const Text(
-                    'SQLite Storage',
+                    'Room Storage',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -100,7 +100,7 @@ class StorageMeterCard extends StatelessWidget {
               const BbblIcon('database', size: 16, color: BbblColors.accentCyan),
               const SizedBox(width: 8),
               const Text(
-                'Cloudflare SQLite Database Quota',
+                'Room Storage Quota',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,

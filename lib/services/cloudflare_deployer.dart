@@ -101,7 +101,7 @@ class CloudflareDeployer {
     try {
       log(isRedeploy
           ? '1/5 Loading latest bundled Worker (v${BbblVersion.version}) for redeploy...'
-          : '1/5 Loading bundled Worker & SQLite Durable Object scripts...');
+          : '1/5 Preparing relay files...');
       final workerSource = await rootBundle.loadString('assets/relay/worker.js');
       final roomDoSource = await rootBundle.loadString('assets/relay/room_do.js');
 
@@ -164,8 +164,8 @@ class CloudflareDeployer {
       final workerExists = existingRes.statusCode == 200;
 
       log(workerExists
-          ? '4/5 Redeploying updated Worker modules (SQLite history preserved)...'
-          : '4/5 Uploading ESM Worker + BbblRoom SQLite Durable Object...');
+          ? '4/5 Updating relay (chat history preserved)...'
+          : '4/5 Uploading relay...');
 
       final metadata = <String, dynamic>{
         'main_module': 'worker.js',
@@ -271,7 +271,7 @@ class CloudflareDeployer {
         success: true,
         message: isRedeploy
             ? 'BBBL Worker redeployed & updated to v${BbblVersion.version}!'
-            : 'BBBL SQLite Relay deployed and live!',
+            : 'Relay deployed and live!',
         wssUrl: wssUrl,
         httpBaseUrl: httpBase,
         accountId: accountId,

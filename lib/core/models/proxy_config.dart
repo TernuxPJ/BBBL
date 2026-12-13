@@ -66,6 +66,7 @@ class ProxyEntry {
   final String secret;
 
   String get address => '$host:$port';
+  String get typeLabel => type.label;
 
   bool get supportsWssTunnel =>
       type == ProxyType.socks5 || type == ProxyType.http || type == ProxyType.web;

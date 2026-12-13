@@ -351,7 +351,7 @@ class AppController extends ChangeNotifier {
     _subs.add(_ws.historyClearedStream.listen((stats) {
       _messages.clear();
       _storageStats = stats;
-      showToast(title: 'History Cleared', message: 'Room messages deleted and SQLite vacuumed.');
+      showToast(title: 'History Cleared', message: 'All room messages have been cleared.');
       notifyListeners();
     }));
 
