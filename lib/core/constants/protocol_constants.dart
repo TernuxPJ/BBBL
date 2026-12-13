@@ -38,6 +38,7 @@ class BbblConstants {
 
   // Server -> Client packet types
   static const String srvRoomSnapshot = 'room_snapshot';
+  static const String srvMessagesBatch = 'messages_batch';
   static const String srvPresenceChanged = 'presence_changed';
   static const String srvMessageReceived = 'message_received';
   static const String srvMessageUpdated = 'message_updated';

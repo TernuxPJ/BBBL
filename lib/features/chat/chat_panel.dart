@@ -256,7 +256,7 @@ class _ChatPanelState extends State<ChatPanel> {
     _recordTicker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_isRecordingVoice) return;
       setState(() => _recordSeconds++);
-      if (_recordSeconds >= 44) {
+      if (_recordSeconds >= 29) {
         _finishAndSendVoiceRecord();
       }
     });

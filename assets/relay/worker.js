@@ -37,7 +37,8 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'bbbl-relay',
-        version: '1.0.0',
+        version: '1.1.0',
+        chunked_snapshot: true,
         max_users_per_room: 2,
         storage_engine: 'durable-object-sqlite',
         hibernation: true,

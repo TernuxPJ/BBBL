@@ -368,7 +368,10 @@ class ProxyService {
     ProxyEntry? p;
     if (settings.mode == ProxyMode.custom) {
       p = settings.activeProxy;
-    } else if (settings.mode == ProxyMode.system) {
+      if (p == null || !p.supportsWssTunnel) {
+        p = await _detectSystemProxy();
+      }
+    } else {
       p = await _detectSystemProxy();
     }
     if (p != null && (p.type == ProxyType.http || p.type == ProxyType.web)) {

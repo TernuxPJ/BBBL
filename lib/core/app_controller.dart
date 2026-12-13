@@ -207,13 +207,44 @@ class AppController extends ChangeNotifier {
         }
       }
       _markUnreadFriendMessages();
-      if (_settings.autoGameDetect) {
-        final running = _gameDetector.scanNow();
-        if (running != null) {
-          _applyAutoGame(running);
+      final running = _settings.autoGameDetect ? _gameDetector.scanNow() : null;
+      if (running != null) {
+        _applyAutoGame(running);
+      } else {
+        final cur = selfPresence;
+        final noteLower = cur.customNote.trim().toLowerCase();
+        final isStaleFalseGame = noteLower.contains('last man standing') ||
+            (cur.location == 'In Game' && noteLower.startsWith('playing '));
+        if (isStaleFalseGame) {
+          _inAutoGame = false;
+          updatePresence(
+            status: cur.status == PresenceStatus.gaming ? PresenceStatus.online : cur.status,
+            location: 'At Desk',
+            customNote: '',
+          );
         }
       }
       notifyListeners();
+    }));
+
+    _subs.add(_ws.messagesBatchStream.listen((batch) {
+      var changed = false;
+      final existingIds = _messages.map((m) => m.id).toSet();
+      for (final m in batch) {
+        if (_pendingDeleteIds.contains(m.id)) {
+          _ws.deleteMessage(m.id);
+          continue;
+        }
+        if (existingIds.add(m.id)) {
+          _messages.add(m);
+          changed = true;
+        }
+      }
+      if (changed) {
+        _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+        _markUnreadFriendMessages();
+        notifyListeners();
+      }
     }));
 
     _subs.add(_ws.presenceStream.listen((presence) {

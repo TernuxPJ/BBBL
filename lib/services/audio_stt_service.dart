@@ -150,7 +150,7 @@ class AudioSttService {
   static const int _bitsPerSample = 16;
   static const int _channels = 1;
   static const int _bytesPerSample = 2;
-  static const int _maxRecordSeconds = 45;
+  static const int _maxRecordSeconds = 30;
   static const int _bufferBytes = _sampleRate * _bytesPerSample * _maxRecordSeconds;
 
   static const int _sndAsync = 0x0001;

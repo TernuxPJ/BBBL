@@ -92,12 +92,15 @@ class WsService {
   bool _manualDisconnect = false;
   bool _blockedByRoomFull = false;
   int _reconnectAttempts = 0;
+  int _connectEpoch = 0;
+  DateTime _lastRxAt = DateTime.now();
 
   WsConnectionState _state = WsConnectionState.disconnected;
   WsConnectionState get state => _state;
 
   final _stateController = StreamController<WsConnectionState>.broadcast();
   final _snapshotController = StreamController<RoomSnapshotEvent>.broadcast();
+  final _messagesBatchController = StreamController<List<ChatMessage>>.broadcast();
   final _presenceController = StreamController<UserPresence>.broadcast();
   final _messageController = StreamController<ChatMessage>.broadcast();
   final _messageUpdatedController = StreamController<ChatMessage>.broadcast();
@@ -114,6 +117,7 @@ class WsService {
 
   Stream<WsConnectionState> get stateStream => _stateController.stream;
   Stream<RoomSnapshotEvent> get snapshotStream => _snapshotController.stream;
+  Stream<List<ChatMessage>> get messagesBatchStream => _messagesBatchController.stream;
   Stream<UserPresence> get presenceStream => _presenceController.stream;
   Stream<ChatMessage> get messageStream => _messageController.stream;
   Stream<ChatMessage> get messageUpdatedStream => _messageUpdatedController.stream;
@@ -184,6 +188,7 @@ class WsService {
   }
 
   Future<void> disconnect() async {
+    _connectEpoch++;
     _manualDisconnect = true;
     _reconnectTimer?.cancel();
     _heartbeatTimer?.cancel();
@@ -201,9 +206,11 @@ class WsService {
   }
 
   Future<void> _openSocket() async {
+    final epoch = ++_connectEpoch;
     _reconnectTimer?.cancel();
     _heartbeatTimer?.cancel();
     await _closeSocket();
+    if (epoch != _connectEpoch || _manualDisconnect) return;
     _activeUsedProxy = null;
 
     final uri = buildWebSocketUri(_relayUrl, _roomCode);
@@ -219,18 +226,31 @@ class WsService {
         _proxySettings,
         onProxySelected: (p) => _activeUsedProxy = p,
       );
+      if (epoch != _connectEpoch || _manualDisconnect) {
+        try {
+          await ws.close();
+        } catch (_) {}
+        return;
+      }
       _socket = ws;
+      _lastRxAt = DateTime.now();
 
       _reconnectAttempts = 0;
       _setState(WsConnectionState.connected);
 
       _subscription = ws.listen(
-        _handleRawMessage,
+        (raw) {
+          if (epoch != _connectEpoch) return;
+          _lastRxAt = DateTime.now();
+          _handleRawMessage(raw);
+        },
         onError: (Object err) {
+          if (epoch != _connectEpoch) return;
           _errorController.add('WebSocket error: $err');
           _handleSocketClosed();
         },
         onDone: () {
+          if (epoch != _connectEpoch) return;
           final closeCode = ws.closeCode;
           if (closeCode == BbblConstants.roomFullCloseCode) {
             _blockedByRoomFull = true;
@@ -251,9 +271,15 @@ class WsService {
       });
 
       _heartbeatTimer = Timer.periodic(BbblConstants.heartbeatInterval, (_) {
+        if (epoch != _connectEpoch) return;
+        if (DateTime.now().difference(_lastRxAt).inSeconds > 50) {
+          _handleSocketClosed();
+          return;
+        }
         sendRaw({'type': BbblConstants.pktHeartbeat});
       });
     } catch (e) {
+      if (epoch != _connectEpoch || _manualDisconnect) return;
       _errorController.add('Connection failed: $e');
       _setState(WsConnectionState.error);
       _scheduleReconnect();
@@ -336,6 +362,17 @@ class WsService {
                 statsRaw != null ? StorageStats.fromJson(statsRaw) : StorageStats.empty,
           ),
         );
+        break;
+
+      case BbblConstants.srvMessagesBatch:
+        final batchRaw = (packet['messages'] as List<dynamic>?) ?? const [];
+        final batch = batchRaw
+            .whereType<Map<String, dynamic>>()
+            .map(ChatMessage.fromJson)
+            .toList();
+        if (batch.isNotEmpty) {
+          _messagesBatchController.add(batch);
+        }
         break;
 
       case BbblConstants.srvPresenceChanged:
@@ -566,6 +603,7 @@ class WsService {
     await disconnect();
     await _stateController.close();
     await _snapshotController.close();
+    await _messagesBatchController.close();
     await _presenceController.close();
     await _messageController.close();
     await _messageUpdatedController.close();

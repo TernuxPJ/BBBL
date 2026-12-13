@@ -134,6 +134,10 @@ class GameDetectorService {
 
   /// System services, launchers, browsers, chat apps, and generic executable names
   /// that must NEVER trigger "In Game" (prevents false positives like Intel `lms.exe`).
+  static const Set<String> excludedGameNames = <String>{
+    'last man standing',
+  };
+
   static const Set<String> excludedLaunchers = <String>{
     // Known Windows / driver / Intel / OEM background service collisions
     'lms.exe',
@@ -425,7 +429,7 @@ class GameDetectorService {
       if (excludedLaunchers.contains(exe)) continue;
 
       final match = _gameDb[exe];
-      if (match != null) return match;
+      if (match != null && !excludedGameNames.contains(match.toLowerCase())) return match;
     }
 
     return null;

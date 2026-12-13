@@ -2,6 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 
 const MAX_USERS_PER_ROOM = 2;
 const MAX_HISTORY_MESSAGES = 500;
+const MAX_WS_FRAME_BYTES = 350 * 1024; // Keep every WS frame safely under Cloudflare's 1 MiB limit
+const MAX_SINGLE_MSG_BYTES = 920 * 1024;
 const SQLITE_FREE_TIER_LIMIT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB Cloudflare Workers Free SQLite quota
 
 export class BbblRoom extends DurableObject {
@@ -72,6 +74,12 @@ export class BbblRoom extends DurableObject {
         this.sql.exec(stmt);
       } catch (_) {}
     }
+    // Scrub legacy false-positive Intel LMS.exe -> "Playing Last Man Standing" presence rows
+    try {
+      this.sql.exec(
+        "UPDATE peers SET location = 'At Desk', custom_note = '', status = CASE WHEN status = 'gaming' THEN 'online' ELSE status END WHERE LOWER(custom_note) LIKE '%last man standing%'"
+      );
+    } catch (_) {}
   }
 
   _serializeMessageRow(r) {
@@ -186,7 +194,75 @@ export class BbblRoom extends DurableObject {
   _send(ws, packet) {
     try {
       ws.send(JSON.stringify(packet));
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  _sendRoomSnapshotChunked(ws, roomCode, peers, messages, schedules, stats) {
+    // Pack newest messages into the initial room_snapshot up to MAX_WS_FRAME_BYTES,
+    // then stream remaining older history in ordered messages_batch frames so no
+    // single WebSocket frame ever exceeds Cloudflare's 1 MiB limit.
+    const encoder = new TextEncoder();
+    const baseOverhead = encoder.encode(
+      JSON.stringify({
+        type: 'room_snapshot',
+        room_code: roomCode,
+        peers,
+        messages: [],
+        schedules,
+        storage_stats: stats,
+      })
+    ).length;
+
+    const initialBudget = Math.max(64 * 1024, MAX_WS_FRAME_BYTES - baseOverhead);
+    const initialMsgs = [];
+    let initialBytes = 0;
+    let splitIdx = messages.length;
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      const mBytes = encoder.encode(JSON.stringify(m)).length + 2;
+      if (initialMsgs.length > 0 && initialBytes + mBytes > initialBudget) {
+        break;
+      }
+      initialMsgs.push(m);
+      initialBytes += mBytes;
+      splitIdx = i;
+    }
+    initialMsgs.reverse();
+
+    this._send(ws, {
+      type: 'room_snapshot',
+      room_code: roomCode,
+      peers,
+      messages: initialMsgs,
+      schedules,
+      storage_stats: stats,
+    });
+
+    // Stream any remaining older messages in safe chunks
+    if (splitIdx > 0) {
+      let batch = [];
+      let batchBytes = 0;
+      for (let i = splitIdx - 1; i >= 0; i--) {
+        const m = messages[i];
+        const mBytes = encoder.encode(JSON.stringify(m)).length + 2;
+        if (batch.length > 0 && batchBytes + mBytes > MAX_WS_FRAME_BYTES) {
+          batch.reverse();
+          this._send(ws, { type: 'messages_batch', messages: batch });
+          batch = [];
+          batchBytes = 0;
+        }
+        batch.push(m);
+        batchBytes += mBytes;
+      }
+      if (batch.length > 0) {
+        batch.reverse();
+        this._send(ws, { type: 'messages_batch', messages: batch });
+      }
+    }
   }
 
   async fetch(request) {
@@ -250,22 +326,41 @@ export class BbblRoom extends DurableObject {
         }
 
         const existingRows = this.sql.exec('SELECT * FROM peers WHERE user_id = ?', userId).toArray();
-        const existing = existingRows.length > 0 ? existingRows[0] : null;
+        let existing = existingRows.length > 0 ? existingRows[0] : null;
 
         if (!existing) {
           const countRow = this.sql.exec('SELECT COUNT(*) AS cnt FROM peers').one();
           const currentCount = Number(countRow?.cnt || 0);
           if (currentCount >= MAX_USERS_PER_ROOM) {
-            this._send(ws, {
-              type: 'room_full',
-              max_users: MAX_USERS_PER_ROOM,
-              room_code: roomCode,
-              message: 'This room is full. Each room supports a maximum of 2 people.',
-            });
-            try {
-              ws.close(4003, 'Room full (maximum 2 users)');
-            } catch (_) {}
-            return;
+            // If an offline peer with the same display_name exists (e.g. app reinstall),
+            // reclaim their slot cleanly instead of locking them out.
+            const connectedIds = new Set();
+            for (const s of this.ctx.getWebSockets()) {
+              const att = s.deserializeAttachment();
+              if (att && att.userId) connectedIds.add(att.userId);
+            }
+            const allPeers = this.sql.exec('SELECT * FROM peers ORDER BY last_seen ASC').toArray();
+            const reclaimable = allPeers.find(
+              (p) =>
+                !connectedIds.has(p.user_id) &&
+                String(p.display_name || '').trim().toLowerCase() === displayName.toLowerCase()
+            );
+            if (reclaimable) {
+              this.sql.exec('UPDATE peers SET user_id = ? WHERE user_id = ?', userId, reclaimable.user_id);
+              this.sql.exec('UPDATE messages SET sender_id = ? WHERE sender_id = ?', userId, reclaimable.user_id);
+              existing = this.sql.exec('SELECT * FROM peers WHERE user_id = ?', userId).toArray()[0] || null;
+            } else {
+              this._send(ws, {
+                type: 'room_full',
+                max_users: MAX_USERS_PER_ROOM,
+                room_code: roomCode,
+                message: 'This room is full. Each room supports a maximum of 2 people.',
+              });
+              try {
+                ws.close(4003, 'Room full (maximum 2 users)');
+              } catch (_) {}
+              return;
+            }
           }
         }
 
@@ -298,14 +393,14 @@ export class BbblRoom extends DurableObject {
         const updatedPeer = this._getAllPeers().find((p) => p.user_id === userId);
         const stats = this._getStorageStats();
 
-        this._send(ws, {
-          type: 'room_snapshot',
-          room_code: roomCode,
-          peers: this._getAllPeers(),
-          messages: this._getRecentMessages(),
-          schedules: this._getAllSchedules(),
-          storage_stats: stats,
-        });
+        this._sendRoomSnapshotChunked(
+          ws,
+          roomCode,
+          this._getAllPeers(),
+          this._getRecentMessages(),
+          this._getAllSchedules(),
+          stats
+        );
 
         if (updatedPeer) {
           this._broadcast({ type: 'presence_changed', presence: updatedPeer, storage_stats: stats }, ws);
@@ -318,6 +413,13 @@ export class BbblRoom extends DurableObject {
         const body = String(packet.body || '').trim();
         const imageData = typeof packet.image_data === 'string' && packet.image_data.length > 0 ? packet.image_data : null;
         if (!body && !imageData) return;
+        if (imageData && imageData.length > MAX_SINGLE_MSG_BYTES) {
+          this._send(ws, {
+            type: 'error',
+            message: 'Media attachment is too large for the 1 MB relay frame limit. Keep voice notes under 30 seconds.',
+          });
+          return;
+        }
 
         const replyToId = typeof packet.reply_to_id === 'string' && packet.reply_to_id ? packet.reply_to_id : null;
         const replyToSender = typeof packet.reply_to_sender === 'string' && packet.reply_to_sender ? packet.reply_to_sender : null;
